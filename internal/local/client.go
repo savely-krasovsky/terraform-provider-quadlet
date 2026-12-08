@@ -123,6 +123,14 @@ func (c *Client) DialContext(ctx context.Context, network, address string) (net.
 	return &connection{Conn: conn, stop: closeOnCancel}, nil
 }
 
+func (c *Client) OpenUserBus(ctx context.Context, path string) (io.ReadWriteCloser, error) {
+	if path == "" {
+		path = fmt.Sprintf("/run/user/%d/bus", os.Geteuid())
+	}
+
+	return c.DialContext(ctx, "unix", path)
+}
+
 type connection struct {
 	net.Conn
 	stop func() bool

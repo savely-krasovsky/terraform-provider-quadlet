@@ -1,39 +1,38 @@
 // Copyright Savely Krasovsky 2026
 // SPDX-License-Identifier: MPL-2.0
 
-// Package systemd drives the user service manager over its D-Bus socket.
+// Package systemd drives the user service manager over D-Bus.
 package systemd
 
 import (
 	"context"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 
 	"github.com/coreos/go-systemd/v22/dbus"
 	godbus "github.com/godbus/dbus/v5"
-
-	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/host"
 )
 
 type Manager struct {
 	conn         *dbus.Conn
-	closeSockets []func()
+	closeStreams []func()
 }
 
-// Connect authenticates as uid to an explicit user bus through dial.
-func Connect(ctx context.Context, uid int, bus string, dial host.Dialer) (*Manager, error) {
-	var closeSockets []func()
+// Connect authenticates as uid on the user bus opened by the host session.
+func Connect(ctx context.Context, uid int, bus string, open func(context.Context, string) (io.ReadWriteCloser, error)) (*Manager, error) {
+	var closeStreams []func()
 
 	conn, err := dbus.NewConnection(func() (*godbus.Conn, error) {
-		raw, err := dial(ctx, "unix", bus)
+		raw, err := open(ctx, bus)
 		if err != nil {
-			return nil, fmt.Errorf("open user bus %s: %w", bus, err)
+			return nil, fmt.Errorf("open user bus: %w", err)
 		}
 
 		stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
 
-		closeSockets = append(closeSockets, func() { stop(); _ = raw.Close() })
+		closeStreams = append(closeStreams, func() { stop(); _ = raw.Close() })
 
 		conn, err := godbus.NewConn(raw)
 		if err != nil {
@@ -57,21 +56,21 @@ func Connect(ctx context.Context, uid int, bus string, dial host.Dialer) (*Manag
 		return conn, nil
 	})
 	if err != nil {
-		for _, closeSocket := range closeSockets {
-			closeSocket()
+		for _, closeStream := range closeStreams {
+			closeStream()
 		}
 
 		return nil, err
 	}
 
-	return &Manager{conn: conn, closeSockets: closeSockets}, nil
+	return &Manager{conn: conn, closeStreams: closeStreams}, nil
 }
 
 func (m *Manager) Close() {
 	m.conn.Close()
 
-	for _, closeSocket := range m.closeSockets {
-		closeSocket()
+	for _, closeStream := range m.closeStreams {
+		closeStream()
 	}
 }
 

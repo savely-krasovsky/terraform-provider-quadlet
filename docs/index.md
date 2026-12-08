@@ -47,7 +47,7 @@ provider "quadlet" {
 - `podman_socket` (String) Absolute Podman API socket path on the target. Defaults to /run/user/<uid>/podman/podman.sock. Used only for Podman secrets.
 - `port` (Number) SSH port. Defaults to 22.
 - `private_key_file` (String) Private key path (supports ~/). Omit to use ssh-agent; encrypted keys must be loaded into the agent.
-- `systemd_bus` (String) Absolute systemd user bus socket path on the target. Defaults to /run/user/<uid>/bus. Authentication uses the target user's UID.
+- `systemd_bus` (String) Absolute systemd user bus socket path on the target. Defaults to the SSH user's bus via systemd-stdio-bridge, or /run/user/<uid>/bus with local transport. Authentication uses the target user's UID.
 - `timeout` (String) Per-operation timeout as a Go duration, including connection retries. Defaults to 15m.
 - `transport` (String) Host access: ssh (default) or local. Local requires Linux and runs as the provider process user; SSH arguments must be omitted.
 - `user` (String) SSH user running rootless Podman. Required with ssh transport; omit with local transport.

@@ -55,7 +55,7 @@ func (p *deploymentProvider) Schema(_ context.Context, _ provider.SchemaRequest,
 		Attributes: map[string]schema.Attribute{
 			"transport":     schema.StringAttribute{Optional: true, MarkdownDescription: "Host access: ssh (default) or local. Local requires Linux and runs as the provider process user; SSH arguments must be omitted."},
 			"podman_socket": schema.StringAttribute{Optional: true, MarkdownDescription: "Absolute Podman API socket path on the target. Defaults to /run/user/<uid>/podman/podman.sock. Used only for Podman secrets."},
-			"systemd_bus":   schema.StringAttribute{Optional: true, MarkdownDescription: "Absolute systemd user bus socket path on the target. Defaults to /run/user/<uid>/bus. Authentication uses the target user's UID."},
+			"systemd_bus":   schema.StringAttribute{Optional: true, MarkdownDescription: "Absolute systemd user bus socket path on the target. Defaults to the SSH user's bus via systemd-stdio-bridge, or /run/user/<uid>/bus with local transport. Authentication uses the target user's UID."},
 			"host": schema.StringAttribute{
 				Optional:            true,
 				MarkdownDescription: "SSH hostname or IP address. Required with ssh transport. SSH configuration files are not evaluated.",

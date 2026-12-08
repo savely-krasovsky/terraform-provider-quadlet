@@ -8,7 +8,8 @@ On failure it leaves the fixture and logs for inspection.
 
 The controller needs Python 3, SSH, OpenTofu 1.11+ (or Terraform via `--cli`), and
 a built provider. The VM needs rootless Podman with Quadlet, SFTP with POSIX
-rename, a running systemd user manager and lingering enabled for the SSH user.
+rename, `systemd-stdio-bridge`, a running systemd user manager and lingering
+enabled for the SSH user.
 The system `network-online.target` must start at boot for Quadlet's network wait unit.
 The user needs passwordless sudo for reboot. The test enables `podman.socket`
 and reserves `example-*` deployments and `example-*` containers/secrets.

@@ -6,15 +6,18 @@ package systemd
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/local"
 )
 
-// The local user bus stands in for the forwarded one; it is only read.
+// The local user bus is only read.
 func TestManagerOverAUserBus(t *testing.T) {
 	uid := os.Getuid()
 
@@ -23,7 +26,12 @@ func TestManagerOverAUserBus(t *testing.T) {
 		t.Skip("no user bus to talk to")
 	}
 
-	manager, err := Connect(t.Context(), uid, bus, (&net.Dialer{}).DialContext)
+	client, err := local.Connect(t.Context())
+	require.NoError(t, err)
+
+	defer client.Close()
+
+	manager, err := Connect(t.Context(), uid, "", client.OpenUserBus)
 	require.NoError(t, err)
 
 	defer manager.Close()
@@ -38,8 +46,7 @@ func TestBusAuthenticationHonorsCancellation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 
-	_, err := Connect(ctx, 1000, "/custom/bus", func(ctx context.Context, network, address string) (net.Conn, error) {
-		require.Equal(t, "unix", network)
+	_, err := Connect(ctx, 1000, "/custom/bus", func(_ context.Context, address string) (io.ReadWriteCloser, error) {
 		require.Equal(t, "/custom/bus", address)
 
 		client, server := net.Pipe()

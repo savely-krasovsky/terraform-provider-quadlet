@@ -34,6 +34,12 @@ func testServer(t *testing.T) Config {
 func startTestServer(t *testing.T, withSFTP bool) Config {
 	t.Helper()
 
+	return startTestServerWithHandler(t, withSFTP, serveCommand)
+}
+
+func startTestServerWithHandler(t *testing.T, withSFTP bool, handler sshserver.Handler) Config {
+	t.Helper()
+
 	if runtime.GOOS != "linux" {
 		t.Skip("the test server emulates a Linux host")
 	}
@@ -51,7 +57,7 @@ func startTestServer(t *testing.T, withSFTP bool) Config {
 	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(key), 0600))
 
 	server := &sshserver.Server{
-		Handler: serveCommand,
+		Handler: handler,
 		PublicKeyHandler: func(_ sshserver.Context, key sshserver.PublicKey) bool {
 			return sshserver.KeysEqual(key, signer.PublicKey())
 		},

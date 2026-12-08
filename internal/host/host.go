@@ -57,6 +57,8 @@ type Session interface {
 	Files
 	Runner
 	DialContext(context.Context, string, string) (net.Conn, error)
+	// OpenUserBus opens a D-Bus byte stream. An empty path selects the user's default bus.
+	OpenUserBus(ctx context.Context, path string) (io.ReadWriteCloser, error)
 	Lock(ctx context.Context, name string, exclusive bool) (context.Context, func(), error)
 	Close()
 }

@@ -104,12 +104,7 @@ func (a *access) engine(ctx context.Context, write bool, fn func(context.Context
 				return err
 			}
 
-			bus := a.systemdBus
-			if bus == "" {
-				bus = fmt.Sprintf("/run/user/%d/bus", uid)
-			}
-
-			manager, err := systemd.Connect(ctx, uid, bus, session.DialContext)
+			manager, err := systemd.Connect(ctx, uid, a.systemdBus, session.OpenUserBus)
 			if err != nil {
 				return err
 			}

@@ -42,8 +42,9 @@ resource "quadlet_deployment" "app" {
 ```
 
 For SSH access, see [provider configuration](docs/index.md). The target needs
-SFTP with POSIX rename, `flock`, `install` and `sync`; secret resources need the
-Podman API socket.
+SFTP with POSIX rename, `flock`, `install` and `sync`. Deployment resources use
+[`systemd-stdio-bridge --user`](https://www.freedesktop.org/software/systemd/man/latest/systemd-stdio-bridge.html)
+over SSH. Secret resources still forward the Podman API socket.
 
 SSH verifies server keys by default. Explicitly set
 `insecure_skip_host_key_check = true` to accept unknown and changed host keys.
