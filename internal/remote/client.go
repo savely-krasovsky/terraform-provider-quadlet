@@ -61,6 +61,10 @@ func expandHome(name string) (string, error) {
 
 // Connect opens a connection that outlives ctx, which only bounds the handshake.
 func Connect(ctx context.Context, config Config) (*Client, error) {
+	return connect(ctx, config, os.Getenv("SSH_AUTH_SOCK"))
+}
+
+func connect(ctx context.Context, config Config, agentSocket string) (*Client, error) {
 	address := net.JoinHostPort(config.Host, fmt.Sprint(config.Port))
 
 	verify, algorithms, err := hostVerifier(config, address)
@@ -68,7 +72,7 @@ func Connect(ctx context.Context, config Config) (*Client, error) {
 		return nil, err
 	}
 
-	auth, agentConn, err := authentication(ctx, config.PrivateKeyFile)
+	auth, agentConn, err := authentication(ctx, config.PrivateKeyFile, agentSocket)
 	if err != nil {
 		return nil, err
 	}
@@ -101,17 +105,27 @@ func Connect(ctx context.Context, config Config) (*Client, error) {
 		}
 	}
 
-	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	// Authentication can block on the agent independently of the SSH socket.
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
 
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	stop := context.AfterFunc(ctx, func() {
+		_ = conn.Close()
+		if agentConn != nil {
+			_ = agentConn.Close()
+		}
+	})
 	defer stop()
 
 	connection, channels, requests, err := ssh.NewClientConn(conn, address, sshConfig)
 	if err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		}
+
 		return nil, fmt.Errorf("SSH handshake: %w", err)
 	}
 
-	_ = conn.SetDeadline(time.Time{})
 	sshClient := ssh.NewClient(connection, channels, requests)
 
 	return &Client{ssh: sshClient, system: config.System}, nil
@@ -188,7 +202,7 @@ func hostVerifier(config Config, address string) (ssh.HostKeyCallback, []string,
 	return db.HostKeyCallback(), db.HostKeyAlgorithms(address), nil
 }
 
-func authentication(ctx context.Context, filename string) ([]ssh.AuthMethod, net.Conn, error) {
+func authentication(ctx context.Context, filename, socket string) ([]ssh.AuthMethod, net.Conn, error) {
 	if filename != "" {
 		filename, err := expandHome(filename)
 		if err != nil {
@@ -209,7 +223,6 @@ func authentication(ctx context.Context, filename string) ([]ssh.AuthMethod, net
 		return []ssh.AuthMethod{ssh.PublicKeys(key)}, nil, nil
 	}
 
-	socket := os.Getenv("SSH_AUTH_SOCK")
 	if socket == "" {
 		return nil, nil, errors.New("set private_key_file or load a key into SSH_AUTH_SOCK")
 	}

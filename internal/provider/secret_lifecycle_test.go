@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"strings"
 	"testing"
 
 	frameworkprovider "github.com/hashicorp/terraform-plugin-framework/provider"
@@ -85,6 +86,70 @@ func (p secretLifecycleProvider) Configure(ctx context.Context, req frameworkpro
 	p.Provider.Configure(ctx, req, resp)
 
 	resp.ResourceData = nil
+}
+
+func TestSecretSizeLimits(t *testing.T) {
+	t.Parallel()
+
+	const resourceName = "quadlet_podman_secret"
+
+	client := &memorySecret{present: true, secret: podman.Secret{ID: "native-id", Owner: "owner"}}
+	server := providerserver.NewProtocol6(secretLifecycleProvider{Provider: New("test")(), client: client})()
+	schemas, err := server.GetProviderSchema(t.Context(), &tfprotov6.GetProviderSchemaRequest{})
+	require.NoError(t, err)
+
+	maxName := strings.Repeat("n", 253)
+	validate := func(name, value any) []*tfprotov6.Diagnostic {
+		t.Helper()
+
+		_, config := object(t, schemas.ResourceSchemas[resourceName], map[string]any{"name": name, "value_wo": value})
+		result, err := server.ValidateResourceConfig(t.Context(), &tfprotov6.ValidateResourceConfigRequest{
+			TypeName: resourceName, Config: config,
+			ClientCapabilities: &tfprotov6.ValidateResourceConfigClientCapabilities{WriteOnlyAttributesAllowed: true},
+		})
+		require.NoError(t, err)
+
+		return result.Diagnostics
+	}
+	require.Empty(t, validate(maxName, strings.Repeat("x", 511999)))
+	require.Empty(t, validate("a", tftypes.UnknownValue))
+	require.Len(t, validate(maxName+"n", tftypes.UnknownValue), 1)
+	require.Len(t, validate("a", strings.Repeat("é", 256000)), 1)
+
+	imported, err := server.ImportResourceState(t.Context(), &tfprotov6.ImportResourceStateRequest{
+		TypeName: resourceName, ID: maxName + "n",
+	})
+	require.NoError(t, err)
+	require.Len(t, imported.Diagnostics, 1)
+	require.Equal(t, "Invalid secret name", imported.Diagnostics[0].Summary)
+}
+
+func TestOversizedRotationPreservesSecret(t *testing.T) {
+	t.Parallel()
+
+	const resourceName = "quadlet_podman_secret"
+
+	client := &memorySecret{}
+	id, err := client.Create(t.Context(), "password", "owner", "1", "first")
+	require.NoError(t, err)
+
+	server := providerserver.NewProtocol6(secretLifecycleProvider{Provider: New("test")(), client: client})()
+	schemas, err := server.GetProviderSchema(t.Context(), &tfprotov6.GetProviderSchemaRequest{})
+	require.NoError(t, err)
+
+	schema := schemas.ResourceSchemas[resourceName]
+	typ, state := object(t, schema, map[string]any{"name": "password", "id": "owner", "version": "1", "revision": id})
+	_, planned := object(t, schema, map[string]any{"name": "password", "id": "owner", "version": "2", "revision": tftypes.UnknownValue})
+	_, config := object(t, schema, map[string]any{"name": "password", "version": "2", "value_wo": strings.Repeat("x", 512000)})
+	result, err := server.ApplyResourceChange(t.Context(), &tfprotov6.ApplyResourceChangeRequest{
+		TypeName: resourceName, PriorState: state, PlannedState: planned, Config: config,
+	})
+	require.NoError(t, err)
+	require.Len(t, result.Diagnostics, 1)
+	require.True(t, client.present)
+	require.Equal(t, id, client.secret.ID)
+	require.Equal(t, "first", client.value)
+	require.Equal(t, attributes(t, typ, state), attributes(t, typ, result.NewState))
 }
 
 func TestSecretOwnershipAndRecovery(t *testing.T) {

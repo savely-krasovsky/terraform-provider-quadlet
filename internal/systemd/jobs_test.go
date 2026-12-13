@@ -55,3 +55,30 @@ func TestJobsIdentifySubmissionErrorsAndCancellation(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.ErrorContains(t, err, "systemd try-restart app.service")
 }
+
+func TestJobsReportPendingFailuresAfterSubmissionError(t *testing.T) {
+	t.Parallel()
+
+	var manager Manager
+
+	cause := errors.New("unit not found")
+	units := []string{"first.service", "missing.service", "last.service"}
+
+	var first chan<- string
+
+	err := manager.jobs(t.Context(), "restart", units, func(_ context.Context, unit, _ string, result chan<- string) (int, error) {
+		if unit == "first.service" {
+			first = result
+			return 1, nil
+		}
+
+		require.Equal(t, "missing.service", unit)
+
+		first <- "failed"
+
+		return 0, cause
+	})
+	require.ErrorIs(t, err, cause)
+	require.ErrorContains(t, err, "missing.service")
+	require.ErrorContains(t, err, "first.service: failed")
+}

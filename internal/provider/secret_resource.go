@@ -29,7 +29,7 @@ var (
 	_ resource.ResourceWithModifyPlan     = (*secretResource)(nil)
 )
 
-var secretName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+var secretName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,252}$`)
 
 type secretResource struct {
 	scope  scope
@@ -58,14 +58,15 @@ func (r *secretResource) Schema(_ context.Context, _ resource.SchemaRequest, res
 				MarkdownDescription: "Opaque owner token stored in state and on the Podman secret. Stable across rotations.",
 			},
 			"name": schema.StringAttribute{
-				Required:      true,
-				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+				Required:            true,
+				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
+				MarkdownDescription: "Secret name. Use 1–253 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit.",
 			},
 			"value_wo": schema.StringAttribute{
 				Required:            true,
 				WriteOnly:           true,
 				Sensitive:           true,
-				MarkdownDescription: "The value, preferably from an ephemeral resource. Never stored in plan or state.",
+				MarkdownDescription: "The value must contain 1–511999 bytes. Prefer an ephemeral resource. The value is never stored in the plan or state.",
 			},
 			"version": schema.StringAttribute{
 				Optional: true, Computed: true,
@@ -104,15 +105,23 @@ func (r *secretResource) ValidateConfig(ctx context.Context, req resource.Valida
 		return
 	}
 
-	if !model.Name.IsUnknown() && !model.Name.IsNull() {
-		if !secretName.MatchString(model.Name.ValueString()) {
-			resp.Diagnostics.AddAttributeError(path.Root("name"), "Invalid name", "use letters, digits, dots, underscores or hyphens, starting with a letter or digit")
+	resp.Diagnostics.Append(validateSecret(model.Name, model.ValueWO)...)
+}
+
+func validateSecret(name, value types.String) diag.Diagnostics {
+	var diagnostics diag.Diagnostics
+	if !name.IsUnknown() && !name.IsNull() && !secretName.MatchString(name.ValueString()) {
+		diagnostics.AddAttributeError(path.Root("name"), "Invalid name", "use 1–253 letters, digits, dots, underscores or hyphens, starting with a letter or digit")
+	}
+
+	if !value.IsUnknown() && !value.IsNull() {
+		size := len(value.ValueString())
+		if size == 0 || size >= 512_000 {
+			diagnostics.AddAttributeError(path.Root("value_wo"), "Invalid secret size", "value_wo must contain 1–511999 bytes")
 		}
 	}
 
-	if !model.ValueWO.IsUnknown() && !model.ValueWO.IsNull() && model.ValueWO.ValueString() == "" {
-		resp.Diagnostics.AddAttributeError(path.Root("value_wo"), "Empty value", "value_wo must not be empty")
-	}
+	return diagnostics
 }
 
 func (r *secretResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -185,9 +194,9 @@ func (r *secretResource) install(ctx context.Context, config tfsdk.Config, model
 		return false, diagnostics
 	}
 
-	if value == "" {
-		diagnostics.AddAttributeError(path.Root("value_wo"), "Empty value", "value_wo must not be empty")
+	diagnostics.Append(validateSecret(model.Name, types.StringValue(value))...)
 
+	if diagnostics.HasError() {
 		return false, diagnostics
 	}
 

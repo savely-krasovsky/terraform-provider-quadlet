@@ -69,7 +69,7 @@ func Connect(ctx context.Context, uid int, bus string, system bool, open func(co
 	manager := &Manager{conn: conn, system: system, closeStreams: closeStreams}
 	// A socket override must not redirect activation to the opposite manager.
 	if bus != "" {
-		paths, err := conn.GetManagerProperty("UnitPath")
+		paths, err := conn.GetManagerPropertyContext(ctx, "UnitPath")
 		if err != nil {
 			manager.Close()
 			return nil, fmt.Errorf("check systemd manager unit paths: %w", err)
@@ -107,15 +107,6 @@ func (m *Manager) Enable(ctx context.Context, units []string) error {
 }
 
 func (m *Manager) Disable(ctx context.Context, units []string) error {
-	if len(units) == 0 {
-		return nil
-	}
-
-	if !m.system {
-		_, err := m.conn.DisableUnitFilesContext(ctx, units, false)
-		return err
-	}
-
 	// Disable also cleans up dangling links after a file disappeared. A
 	// missing unit with no remaining links must not abort the rest of a retry.
 	for _, unit := range units {
@@ -216,10 +207,14 @@ func (m *Manager) jobs(ctx context.Context, operation string, units []string, su
 
 	pending := make([]job, 0, len(units))
 
+	var submitErr error
+
 	for _, unit := range units {
 		result := make(chan string, 1)
 		if _, err := submit(ctx, unit, "replace", result); err != nil {
-			return fmt.Errorf("systemd %s %s: %w", operation, unit, err)
+			// Keep the deployment locked until already submitted jobs finish.
+			submitErr = fmt.Errorf("systemd %s %s: %w", operation, unit, err)
+			break
 		}
 
 		pending = append(pending, job{unit: unit, result: result})
@@ -234,13 +229,13 @@ func (m *Manager) jobs(ctx context.Context, operation string, units []string, su
 				failed = append(failed, job.unit+": "+result)
 			}
 		case <-ctx.Done():
-			return fmt.Errorf("systemd %s %s: %w", operation, job.unit, ctx.Err())
+			return errors.Join(submitErr, fmt.Errorf("systemd %s %s: %w", operation, job.unit, ctx.Err()))
 		}
 	}
 
 	if len(failed) > 0 {
-		return fmt.Errorf("systemd %s failed: %s", operation, strings.Join(failed, "; "))
+		return errors.Join(submitErr, fmt.Errorf("systemd %s failed: %s", operation, strings.Join(failed, "; ")))
 	}
 
-	return nil
+	return submitErr
 }

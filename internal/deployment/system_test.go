@@ -292,15 +292,18 @@ func (systemAliasUnits) Loaded(context.Context, []string) ([]string, error) {
 	return []string{"app.service"}, nil
 }
 
-func TestRetiringOnlyASystemAliasDoesNotStopTheService(t *testing.T) {
+func TestRetiringOnlyAnAliasDoesNotStopTheService(t *testing.T) {
 	t.Parallel()
 
-	engine, units, _ := systemFixture(t, &fakeHost{root: t.TempDir()})
-	engine.Units = systemAliasUnits{units}
 	before := ownership{Units: []string{"app.service", "alias.service"}}
 	after := ownership{Units: []string{"app.service"}}
-	require.NoError(t, engine.removeUnits(t.Context(), before, after.Units, &Payload{}))
-	require.Empty(t, units.stopped)
+
+	for _, system := range []bool{false, true} {
+		units := systemAliasUnits{&fakeUnits{}}
+		engine := Engine{Units: units, Paths: Paths{System: system}}
+		require.NoError(t, engine.removeUnits(t.Context(), before, after.Units, &Payload{}))
+		require.Empty(t, units.stopped, "system=%t", system)
+	}
 }
 
 func TestSystemAliasActivationUsesOwnedPrimary(t *testing.T) {

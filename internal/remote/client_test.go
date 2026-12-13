@@ -159,6 +159,55 @@ func TestFilesCommandsAndUID(t *testing.T) {
 	require.Error(t, client.WriteFile(t.Context(), link, []byte("bad"), 0600))
 }
 
+func TestHandshakeCancellationInterruptsAgent(t *testing.T) {
+	t.Parallel()
+
+	config := testServer(t)
+	config.PrivateKeyFile = ""
+
+	socket := filepath.Join(t.TempDir(), "agent.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Net: "unix", Name: socket})
+	require.NoError(t, err)
+
+	defer listener.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	require.NoError(t, listener.SetDeadline(deadline))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		client, err := connect(ctx, config, socket)
+		if client != nil {
+			client.Close()
+		}
+
+		done <- err
+	}()
+
+	agent, err := listener.Accept()
+	require.NoError(t, err)
+
+	defer agent.Close()
+
+	// Leave the first agent request unanswered until Connect returns.
+	require.NoError(t, agent.SetReadDeadline(deadline))
+
+	_, err = agent.Read(make([]byte, 1))
+	require.NoError(t, err)
+	cancel()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(2 * time.Second):
+		t.Fatal("SSH handshake still waiting on the agent after cancellation")
+	}
+}
+
 func TestConnectionOutlivesItsContext(t *testing.T) {
 	config := testServer(t)
 	ctx, cancel := context.WithCancel(t.Context())

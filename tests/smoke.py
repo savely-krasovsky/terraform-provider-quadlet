@@ -80,8 +80,11 @@ def main():
         return {name: remote("systemctl", "--user", "show", "--value", "-p", "InvocationID",
                              f"example-{name}.service").stdout.strip() for name in names}
 
-    def active(*names):
-        remote("systemctl", "--user", "is-active", *[f"example-{name}.service" for name in names])
+    def all_active(*names):
+        # is-active exits successfully when any requested unit is active.
+        units = [f"example-{name}.service" for name in names]
+        result = remote("systemctl", "--user", "is-active", *units, expected=None)
+        return result.returncode == 0 and result.stdout.splitlines() == ["active"] * len(units)
 
     def body(name, expected):
         actual = remote("podman", "exec", f"example-{name}", "wget", "-q", "-O-",
@@ -129,7 +132,7 @@ def main():
     messages()
     print("Applying to the disposable VM; the first image pull may take several minutes.", flush=True)
     tofu("apply", "-auto-approve", timeout=1000)
-    active("alpha", "beta", "network")
+    check(all_active("alpha", "beta", "network"), "Initial deployment did not start all services")
     body("alpha", "Hello from alpha")
     body("beta", "Hello from beta")
     tofu("plan", "-detailed-exitcode")
@@ -174,7 +177,7 @@ def main():
     remote("systemctl", "--user", "daemon-reload")
     remote("systemctl", "--user", "reset-failed", "example-alpha.service", "example-alpha.target")
     tofu("apply", "-auto-approve")
-    active("alpha", "beta", "network")
+    check(all_active("alpha", "beta", "network"), "Recovery did not start all services")
     body("alpha", "Recovered alpha")
     check(invocations()["beta"] == after_secret["beta"], "Recovery restarted beta")
     record = json.loads(remote("cat", record_path).stdout)
@@ -189,11 +192,8 @@ def main():
     while time.monotonic() < deadline:
         time.sleep(2)
         boot = remote("cat", "/proc/sys/kernel/random/boot_id", expected=None, timeout=10)
-        if boot.returncode == 0 and boot.stdout.strip() != old_boot:
-            ready = remote("systemctl", "--user", "is-active", "example-alpha.service",
-                           "example-beta.service", "example-network.service", expected=None)
-            if ready.returncode == 0:
-                break
+        if boot.returncode == 0 and boot.stdout.strip() != old_boot and all_active("alpha", "beta", "network"):
+            break
     else:
         raise RuntimeError("VM did not reboot and start both applications within two minutes")
     after_reboot = invocations()
@@ -205,7 +205,7 @@ def main():
 
     messages(alpha=None)
     tofu("apply", "-auto-approve")
-    active("beta", "network")
+    check(all_active("beta", "network"), "Deleting alpha stopped beta or the network")
     alpha = remote("systemctl", "--user", "is-active", "example-alpha.service", expected=None)
     check(alpha.returncode != 0, "Removed alpha remains active")
     check(invocations(["beta"])["beta"] == after_reboot["beta"], "Deleting alpha restarted beta")

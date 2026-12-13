@@ -3,12 +3,15 @@
 page_title: "quadlet_deployment Resource - quadlet"
 subcategory: ""
 description: |-
-  A named deployment of Quadlets and native units in the selected scope. Any file, trigger or activation policy change activates the whole deployment. One host record tracks ownership and the successfully applied revision. User deployments adopt existing files. System deployments reject unowned files and unit names. Overlapping deployments are rejected. Systemd and Quadlet interpret drop-ins. File replacements are individually atomic; a failed activation is retried by a subsequent apply. Destroy stops recorded units and removes recorded files; application data, volumes and networks stay. Systemd dependencies and unit commands may affect other workloads and remain the author's responsibility.
+  A named deployment of Quadlets and native units in the selected scope. Any file, trigger or activation policy change activates the whole deployment. One host record tracks ownership and the successfully applied revision. User deployments adopt existing files. System deployments reject unowned files and discovered unit names. Overlapping deployments are rejected. File replacements are individually atomic. A subsequent apply retries a failed activation. Destroy stops recorded units and removes recorded files. Application data, volumes and networks stay.
+  Keep units and their drop-ins together. You are responsible for how dependencies, commands and native [Install] directives affect other workloads. The provider does not track native Alias= and Also= directives, which can shadow other units or change their boot links.
 ---
 
 # quadlet_deployment (Resource)
 
-A named deployment of Quadlets and native units in the selected scope. Any file, trigger or activation policy change activates the whole deployment. One host record tracks ownership and the successfully applied revision. User deployments adopt existing files. System deployments reject unowned files and unit names. Overlapping deployments are rejected. Systemd and Quadlet interpret drop-ins. File replacements are individually atomic; a failed activation is retried by a subsequent apply. Destroy stops recorded units and removes recorded files; application data, volumes and networks stay. Systemd dependencies and unit commands may affect other workloads and remain the author's responsibility.
+A named deployment of Quadlets and native units in the selected scope. Any file, trigger or activation policy change activates the whole deployment. One host record tracks ownership and the successfully applied revision. User deployments adopt existing files. System deployments reject unowned files and discovered unit names. Overlapping deployments are rejected. File replacements are individually atomic. A subsequent apply retries a failed activation. Destroy stops recorded units and removes recorded files. Application data, volumes and networks stay.
+
+Keep units and their drop-ins together. You are responsible for how dependencies, commands and native `[Install]` directives affect other workloads. The provider does not track native `Alias=` and `Also=` directives, which can shadow other units or change their boot links.
 
 ## Example Usage
 

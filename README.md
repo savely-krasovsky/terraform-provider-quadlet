@@ -48,6 +48,6 @@ directly as root over SSH. See [host requirements](examples/README.md) and
 
 ## Development
 
-Use Go 1.27.0 with golangci-lint 2.13.2. Run `make build check` to build and
+Use Go 1.27.0 with golangci-lint 2.16.0. Run `make build check` to build and
 test, `make testacc` for acceptance tests and `make generate` to refresh the docs.
 The [live smoke test](tests/README.md) requires a disposable VM.

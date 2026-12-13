@@ -135,13 +135,13 @@ func (e Engine) removeUnits(ctx context.Context, previous ownership, keep []stri
 		return err
 	}
 
-	if e.Paths.System {
-		// systemd resolves aliases to the primary unit name. Removing only
-		// an alias must not stop the service that still has a definition.
-		present = slices.DeleteFunc(unique(present), func(unit string) bool {
-			return !slices.Contains(retired, unit)
-		})
+	// systemd resolves aliases to the primary unit name. Removing only
+	// an alias must not stop the service that still has a definition.
+	present = slices.DeleteFunc(unique(present), func(unit string) bool {
+		return !slices.Contains(retired, unit)
+	})
 
+	if e.Paths.System {
 		if err := e.preserveActive(ctx, present, next); err != nil {
 			return err
 		}

@@ -33,8 +33,8 @@ resource "quadlet_podman_secret" "app" {
 
 > **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
 
-- `name` (String)
-- `value_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The value, preferably from an ephemeral resource. Never stored in plan or state.
+- `name` (String) Secret name. Use 1–253 ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit.
+- `value_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The value must contain 1–511999 bytes. Prefer an ephemeral resource. The value is never stored in the plan or state.
 
 ### Optional
 
