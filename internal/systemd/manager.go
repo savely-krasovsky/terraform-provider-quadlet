@@ -1,13 +1,15 @@
 // Copyright Savely Krasovsky 2026
 // SPDX-License-Identifier: MPL-2.0
 
-// Package systemd drives the user service manager over D-Bus.
+// Package systemd drives a user or system service manager over D-Bus.
 package systemd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"path"
 	"strconv"
 	"strings"
 
@@ -17,17 +19,18 @@ import (
 
 type Manager struct {
 	conn         *dbus.Conn
+	system       bool
 	closeStreams []func()
 }
 
-// Connect authenticates as uid on the user bus opened by the host session.
-func Connect(ctx context.Context, uid int, bus string, open func(context.Context, string) (io.ReadWriteCloser, error)) (*Manager, error) {
+// Connect authenticates as uid on the bus opened by the host session.
+func Connect(ctx context.Context, uid int, bus string, system bool, open func(context.Context, string, bool) (io.ReadWriteCloser, error)) (*Manager, error) {
 	var closeStreams []func()
 
 	conn, err := dbus.NewConnection(func() (*godbus.Conn, error) {
-		raw, err := open(ctx, bus)
+		raw, err := open(ctx, bus, system)
 		if err != nil {
-			return nil, fmt.Errorf("open user bus: %w", err)
+			return nil, fmt.Errorf("open systemd bus: %w", err)
 		}
 
 		stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
@@ -44,7 +47,7 @@ func Connect(ctx context.Context, uid int, bus string, open func(context.Context
 		if err := conn.Auth([]godbus.Auth{godbus.AuthExternal(strconv.Itoa(uid))}); err != nil {
 			_ = conn.Close()
 
-			return nil, fmt.Errorf("authenticate to user bus: %w", err)
+			return nil, fmt.Errorf("authenticate to systemd bus: %w", err)
 		}
 
 		if err := conn.Hello(); err != nil {
@@ -63,7 +66,22 @@ func Connect(ctx context.Context, uid int, bus string, open func(context.Context
 		return nil, err
 	}
 
-	return &Manager{conn: conn, closeStreams: closeStreams}, nil
+	manager := &Manager{conn: conn, system: system, closeStreams: closeStreams}
+	// A socket override must not redirect activation to the opposite manager.
+	if bus != "" {
+		paths, err := conn.GetManagerProperty("UnitPath")
+		if err != nil {
+			manager.Close()
+			return nil, fmt.Errorf("check systemd manager unit paths: %w", err)
+		}
+
+		if strings.Contains(paths, "/etc/systemd/system") != system {
+			manager.Close()
+			return nil, fmt.Errorf("systemd_bus %q does not match the configured scope", bus)
+		}
+	}
+
+	return manager, nil
 }
 
 func (m *Manager) Close() {
@@ -83,7 +101,7 @@ func (m *Manager) Enable(ctx context.Context, units []string) error {
 		return nil
 	}
 
-	_, _, err := m.conn.EnableUnitFilesContext(ctx, units, false, true)
+	_, _, err := m.conn.EnableUnitFilesContext(ctx, units, false, !m.system)
 
 	return err
 }
@@ -93,9 +111,64 @@ func (m *Manager) Disable(ctx context.Context, units []string) error {
 		return nil
 	}
 
-	_, err := m.conn.DisableUnitFilesContext(ctx, units, false)
+	if !m.system {
+		_, err := m.conn.DisableUnitFilesContext(ctx, units, false)
+		return err
+	}
 
-	return err
+	// Disable also cleans up dangling links after a file disappeared. A
+	// missing unit with no remaining links must not abort the rest of a retry.
+	for _, unit := range units {
+		_, err := m.conn.DisableUnitFilesContext(ctx, []string{unit}, false)
+		if err != nil {
+			if cause, ok := errors.AsType[godbus.Error](err); ok && cause.Name == "org.freedesktop.systemd1.NoSuchUnit" {
+				continue
+			}
+
+			return err
+		}
+	}
+
+	return nil
+}
+
+// UnitSources resolves each installed name to its native file or to the
+// underlying Quadlet. Different generators can produce the same service name.
+func (m *Manager) UnitSources(ctx context.Context, names []string) (map[string]string, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
+
+	files, err := m.conn.ListUnitFilesByPatternsContext(ctx, nil, names)
+	if err != nil {
+		return nil, err
+	}
+
+	sources := make(map[string]string, len(files))
+	for _, file := range files {
+		unit := path.Base(file.Path)
+
+		sources[unit] = file.Path
+		if path.Dir(file.Path) == "/run/systemd/generator" {
+			prop, err := m.conn.GetUnitPropertyContext(ctx, unit, "SourcePath")
+			if err != nil {
+				return nil, fmt.Errorf("resolve generated unit %s: %w", unit, err)
+			}
+
+			sources[unit], _ = prop.Value.Value().(string)
+		}
+	}
+
+	return sources, nil
+}
+
+func (m *Manager) Active(ctx context.Context, unit string) (bool, error) {
+	prop, err := m.conn.GetUnitPropertyContext(ctx, unit, "ActiveState")
+	if err != nil {
+		return false, err
+	}
+
+	return prop.Value.Value() == "active" || prop.Value.Value() == "reloading", nil
 }
 
 // Loaded returns the units the manager knows, in the given order.

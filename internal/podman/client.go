@@ -1,7 +1,7 @@
 // Copyright Savely Krasovsky 2026
 // SPDX-License-Identifier: MPL-2.0
 
-// Package podman talks to the rootless Podman service over its REST socket.
+// Package podman talks to the Podman service over its REST socket.
 package podman
 
 import (
@@ -24,28 +24,25 @@ type Client struct {
 }
 
 const (
-	OwnerLabel   = "io.terraform.quadlet.owner"
-	VersionLabel = "io.terraform.quadlet.version"
+	ownerLabel   = "io.terraform.quadlet.owner"
+	versionLabel = "io.terraform.quadlet.version"
 )
 
 // Secret contains metadata only. Inspect never requests the secret value.
 type Secret struct {
-	ID   string `json:"ID"`
-	Spec struct {
-		Name   string            `json:"Name"`
-		Labels map[string]string `json:"Labels"`
-	} `json:"Spec"`
+	ID      string
+	Owner   string
+	Version *string // Nil means the version label is absent.
 }
 
-// New accepts an HTTP client and API origin independently of host access.
-func New(client *http.Client, endpoint string) *Client {
+func newClient(client *http.Client, endpoint string) *Client {
 	return &Client{http: client, endpoint: strings.TrimRight(endpoint, "/")}
 }
 
 // Connect reaches an explicit Unix socket through the supplied dialer.
 func Connect(ctx context.Context, socket string, dial host.Dialer) *Client {
 	lifetime, cancel := context.WithCancel(ctx)
-	client := New(&http.Client{Transport: &http.Transport{
+	client := newClient(&http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			// net/http may detach an in-progress dial from its request to reuse
 			// the connection. It must still end with this provider operation.
@@ -79,17 +76,28 @@ func (c *Client) Inspect(ctx context.Context, name string) (*Secret, error) {
 
 	switch status {
 	case http.StatusOK:
-		var secret Secret
-		if err := json.Unmarshal([]byte(body), &secret); err != nil || secret.ID == "" || secret.Spec.Name == "" {
+		var result struct {
+			ID   string `json:"ID"`
+			Spec struct {
+				Name   string            `json:"Name"`
+				Labels map[string]string `json:"Labels"`
+			} `json:"Spec"`
+		}
+		if err := json.Unmarshal([]byte(body), &result); err != nil || result.ID == "" || result.Spec.Name == "" {
 			return nil, fmt.Errorf("inspect secret %s: invalid metadata", name)
 		}
 
 		// Podman accepts partial names and IDs. A resource owns an exact name.
-		if secret.Spec.Name != name {
+		if result.Spec.Name != name {
 			return nil, nil
 		}
 
-		return &secret, nil
+		secret := &Secret{ID: result.ID, Owner: result.Spec.Labels[ownerLabel]}
+		if version, present := result.Spec.Labels[versionLabel]; present {
+			secret.Version = &version
+		}
+
+		return secret, nil
 
 	case http.StatusNotFound:
 		return nil, nil
@@ -100,7 +108,7 @@ func (c *Client) Inspect(ctx context.Context, name string) (*Secret, error) {
 
 // Create never replaces an existing name, including a concurrent creator.
 func (c *Client) Create(ctx context.Context, name, owner, version, value string) (string, error) {
-	labels, _ := json.Marshal(map[string]string{OwnerLabel: owner, VersionLabel: version})
+	labels, _ := json.Marshal(map[string]string{ownerLabel: owner, versionLabel: version})
 	query := url.Values{"name": {name}, "labels": {string(labels)}}
 
 	status, body, err := c.call(ctx, http.MethodPost, "/secrets/create?"+query.Encode(), value)

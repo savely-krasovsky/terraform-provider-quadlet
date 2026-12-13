@@ -29,7 +29,7 @@ func (e Engine) Lookup(ctx context.Context) (string, Snapshot, error) {
 		return "", Snapshot{}, err
 	}
 
-	state, err := readRecord(e.Host, e.StateDir())
+	state, err := e.readRecord(e.stateDir())
 	if err != nil {
 		return "", Snapshot{}, err
 	}
@@ -77,11 +77,11 @@ func (e Engine) Delete(ctx context.Context) error {
 		return err
 	}
 
-	if err := e.checkConflicts(state.Ownership); err != nil {
+	if err := e.checkConflicts(state.ownership); err != nil {
 		return err
 	}
 
-	if err := e.checkPaths(state.Ownership); err != nil {
+	if err := e.checkPaths(ctx, state.ownership, state.ownership); err != nil {
 		return err
 	}
 
@@ -90,7 +90,7 @@ func (e Engine) Delete(ctx context.Context) error {
 		return err
 	}
 
-	if err := e.removeUnits(ctx, state.Units, state.Files); err != nil {
+	if err := e.removeUnits(ctx, state.ownership, nil, &Payload{}); err != nil {
 		return err
 	}
 
@@ -104,11 +104,11 @@ func (e Engine) Delete(ctx context.Context) error {
 		return err
 	}
 
-	if err := e.Host.Remove(path.Join(e.StateDir(), recordFile)); err != nil {
+	if err := e.Host.Remove(path.Join(e.stateDir(), recordFile)); err != nil {
 		return err
 	}
 
-	return e.Host.Sync(ctx, e.StateDir())
+	return e.Host.Sync(ctx, e.stateDir())
 }
 
 // inspectFiles lists the desired files whose host copy is missing or differs.

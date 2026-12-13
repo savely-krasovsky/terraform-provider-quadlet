@@ -20,7 +20,6 @@ import (
 
 	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/deployment"
 	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/host"
-	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/quadlet"
 )
 
 // A file-only deployment exercises the full Framework RPC lifecycle without
@@ -88,7 +87,6 @@ func (*lifecycleHost) Run(_ context.Context, command host.Command) ([]byte, erro
 }
 
 type lifecycleUnits struct {
-	deployment.Units
 	failReload bool
 	restarted  []string
 }
@@ -109,6 +107,10 @@ func (u *lifecycleUnits) Restart(_ context.Context, units []string) error {
 func (*lifecycleUnits) TryRestart(context.Context, []string) error { return nil }
 func (*lifecycleUnits) Loaded(_ context.Context, units []string) ([]string, error) {
 	return units, nil
+}
+func (*lifecycleUnits) Active(context.Context, string) (bool, error) { return false, nil }
+func (*lifecycleUnits) UnitSources(context.Context, []string) (map[string]string, error) {
+	return nil, nil
 }
 func (*lifecycleUnits) Stop(context.Context, []string) error { return nil }
 
@@ -139,10 +141,10 @@ func lifecycleEngine(t *testing.T) (deployment.Engine, *lifecycleUnits) {
 	root := t.TempDir()
 	units := &lifecycleUnits{}
 	engine := deployment.Engine{
-		Host: &lifecycleHost{}, Quadlets: quadlet.Validator{Host: &lifecycleHost{}}, Units: units,
+		Host: &lifecycleHost{}, Units: units,
 		Paths: deployment.Paths{Config: filepath.Join(root, "config"), State: filepath.Join(root, "state")},
 	}
-	require.NoError(t, deployment.Prepare(t.Context(), engine.Host, engine.Paths))
+	require.NoError(t, engine.Prepare(t.Context()))
 
 	return engine, units
 }

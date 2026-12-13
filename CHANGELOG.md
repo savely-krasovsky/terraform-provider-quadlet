@@ -1,4 +1,15 @@
-## 0.4.0 (Unreleased)
+## 0.5.0
+
+- Add `scope = "system"` for rootful Quadlets, native systemd units and Podman
+  secrets. Run locally as root or connect directly as root over SSH.
+- Use separate provider aliases to manage user and system resources on the
+  same host. The scopes have independent ownership records and locks, so
+  deployments, units and secrets can share names across scopes.
+- Keep `user` as the default. Upgrading from 0.4.4 requires no configuration
+  or state migration. To move a workload between scopes, create a separate
+  resource and retire the original with its original provider.
+
+## 0.4.0
 
 - `quadlet_deployment` manages configuration files and discovered systemd units
   with deployment-wide activation, file drift detection, ownership checks,

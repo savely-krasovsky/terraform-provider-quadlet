@@ -16,7 +16,7 @@ import (
 	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/host"
 )
 
-// Run executes the command through the remote login shell; secret values travel through stdin or SFTP.
+// Run executes a command through the remote login shell.
 func (c *Client) Run(ctx context.Context, command host.Command) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -32,7 +32,6 @@ func (c *Client) Run(ctx context.Context, command host.Command) ([]byte, error) 
 
 	session.Stdout = &stdout
 	session.Stderr = io.Discard
-	session.Stdin = command.Stdin
 
 	var stderr host.Stderr
 	if command.CaptureStderr {

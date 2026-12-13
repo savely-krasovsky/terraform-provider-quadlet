@@ -10,6 +10,8 @@ import (
 	"maps"
 	"path"
 	"slices"
+
+	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/quadlet"
 )
 
 type ApplyResult struct {
@@ -23,7 +25,7 @@ type ApplyResult struct {
 // in a record that survives a partial apply, replaces changed files atomically
 // and activates the deployment when any file, trigger or policy changes.
 func (e Engine) Apply(ctx context.Context, payload Payload) (result ApplyResult, err error) {
-	if err := payload.Validate(); err != nil {
+	if err := payload.Validate(e.Paths.System); err != nil {
 		return result, err
 	}
 
@@ -32,7 +34,7 @@ func (e Engine) Apply(ctx context.Context, payload Payload) (result ApplyResult,
 		return result, err
 	}
 
-	current := Ownership{Files: slices.Sorted(maps.Keys(payload.Files))}
+	current := ownership{Files: slices.Sorted(maps.Keys(payload.Files))}
 
 	stage := path.Join(e.Paths.State, ".terraform-stage-"+rand.Text())
 	if err := e.Host.Mkdir(stage, 0700); err != nil {
@@ -47,24 +49,24 @@ func (e Engine) Apply(ctx context.Context, payload Payload) (result ApplyResult,
 		}
 	}
 
-	units, err := e.Quadlets.Discover(ctx, stage)
+	units, err := quadlet.Discover(ctx, e.Host, stage, e.Paths.System)
 	if err != nil {
 		return result, fmt.Errorf("validate deployment: %w", err)
 	}
 
-	if err := payload.ValidateOwnership(units); err != nil {
+	if err := payload.validateOwnership(units); err != nil {
 		return result, err
 	}
 
 	current.Units = units
 	result.Units = units
 
-	owned := Ownership{Files: unique(state.Files, current.Files), Units: unique(state.Units, units)}
+	owned := ownership{Files: unique(state.Files, current.Files), Units: unique(state.Units, units)}
 	if err := e.checkConflicts(owned); err != nil {
 		return result, err
 	}
 
-	if err := e.checkPaths(owned); err != nil {
+	if err := e.checkPaths(ctx, owned, state.ownership); err != nil {
 		return result, err
 	}
 
@@ -75,56 +77,66 @@ func (e Engine) Apply(ctx context.Context, payload Payload) (result ApplyResult,
 		return result, err
 	}
 
-	if err := e.Host.Mkdir(e.StateDir(), 0700); err != nil {
+	if err := e.Host.Mkdir(e.stateDir(), 0700); err != nil {
 		return result, err
 	}
 
 	result.Claimed = true
-	if err := e.writeRecord(ctx, record{Ownership: owned, Enabled: state.Enabled}); err != nil {
+	if err := e.writeRecord(ctx, record{ownership: owned, Enabled: state.Enabled}); err != nil {
 		return result, err
 	}
 
-	removedUnits := slices.DeleteFunc(slices.Clone(owned.Units), func(unit string) bool {
-		return slices.Contains(units, unit)
-	})
-	if err := e.removeUnits(ctx, removedUnits, owned.Files); err != nil {
+	activation := payload
+	if err := e.removeUnits(ctx, state.ownership, units, &activation); err != nil {
 		return result, fmt.Errorf("remove units (ownership retained for retry): %w", err)
 	}
 
-	for _, name := range owned.Files {
-		if _, keep := payload.Files[name]; keep {
-			continue
-		}
-
-		if err := e.Host.Remove(path.Join(e.Paths.Config, name)); err != nil {
-			return result, fmt.Errorf("remove configuration (ownership retained for retry): %w", err)
-		}
-	}
-
-	for _, name := range changed {
-		if err := e.Host.InstallFile(ctx, path.Join(stage, "files", name), path.Join(e.Paths.Config, name)); err != nil {
-			return result, fmt.Errorf("install configuration (ownership retained for retry): %w", err)
-		}
+	if err := e.installFiles(ctx, stage, current, owned, changed); err != nil {
+		return result, err
 	}
 
 	// A partial create may have enabled units before a revision was committed.
 	// Reset those links from recorded ownership before applying current policy.
 	if interrupted {
-		if err := e.disableNative(ctx, owned.Units, owned.Files); err != nil {
+		if err := e.disableNative(ctx, current.Units, current.Files); err != nil {
 			return result, fmt.Errorf("recover enablement (ownership retained for retry): %w", err)
 		}
 	}
 
-	revision := Digest(payload)
+	revision := payload.Digest()
 	activate := interrupted || len(changed) > 0 || state.Revision != revision || !slices.Equal(state.Units, units)
 
-	if err := e.applyUnits(ctx, payload, units, state.Enabled, activate); err != nil {
+	if err := e.applyUnits(ctx, activation, units, state.Enabled, activate); err != nil {
 		return result, fmt.Errorf("apply units (ownership retained for retry): %w", err)
 	}
 
 	return result, e.writeRecord(ctx, record{
-		Ownership: current,
+		ownership: current,
 		Revision:  revision,
 		Enabled:   payload.Enable,
 	})
+}
+
+func (e Engine) installFiles(ctx context.Context, stage string, current, owned ownership, changed []string) error {
+	for _, name := range owned.Files {
+		if slices.Contains(current.Files, name) {
+			continue
+		}
+
+		if err := e.Host.Remove(path.Join(e.Paths.Config, name)); err != nil {
+			return fmt.Errorf("remove configuration (ownership retained for retry): %w", err)
+		}
+	}
+
+	for _, name := range changed {
+		if err := e.Host.InstallFile(ctx, path.Join(stage, "files", name), path.Join(e.Paths.Config, name)); err != nil {
+			return fmt.Errorf("install configuration (ownership retained for retry): %w", err)
+		}
+	}
+
+	if e.Paths.System {
+		return e.restoreContexts(ctx, current.Files)
+	}
+
+	return nil
 }

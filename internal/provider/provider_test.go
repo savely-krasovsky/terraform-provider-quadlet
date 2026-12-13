@@ -69,6 +69,9 @@ func TestProviderSchema(t *testing.T) {
 
 func TestProviderConfigureValidation(t *testing.T) {
 	for name, values := range map[string]map[string]any{
+		"blank scope":                        {"scope": "", "user": "core", "host": "example.test"},
+		"unsupported scope":                  {"scope": "root", "user": "core", "host": "example.test"},
+		"unknown scope":                      {"scope": tftypes.UnknownValue, "user": "core", "host": "example.test"},
 		"blank host":                         {"host": " "},
 		"missing ssh host":                   {"user": "deploy"},
 		"missing ssh user":                   {"host": "example.test"},

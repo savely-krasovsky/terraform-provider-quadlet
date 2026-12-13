@@ -59,6 +59,32 @@ resource "quadlet_deployment" "test" {
 	})
 }
 
+func TestAccSystemPlan(t *testing.T) {
+	t.Parallel()
+
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: testAccProtoV6ProviderFactories,
+		Steps: []resource.TestStep{{
+			PlanOnly: true, ExpectNonEmptyPlan: true,
+			Config: `
+provider "quadlet" {
+  host  = "192.0.2.10"
+  user  = "root"
+  scope = "system"
+}
+
+resource "quadlet_deployment" "system" {
+  name = "acceptance"
+  files = {
+    "systemd/system/app.service" = "[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=multi-user.target\n"
+  }
+  enable = ["app.service"]
+}
+`,
+		}},
+	})
+}
+
 func TestAccConfigLifecycle(t *testing.T) {
 	engine, _ := lifecycleEngine(t)
 	provider := lifecycleProvider{Provider: New("test")(), access: lifecycleAccess{target: engine}}

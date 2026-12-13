@@ -79,7 +79,7 @@ func (c *Client) Run(ctx context.Context, command host.Command) ([]byte, error) 
 	configureCommand(cmd)
 
 	cmd.Env = append(os.Environ(), command.Env...)
-	cmd.Stdin, cmd.Stderr = command.Stdin, io.Discard
+	cmd.Stderr = io.Discard
 
 	var stderr host.Stderr
 	if command.CaptureStderr {
@@ -123,7 +123,11 @@ func (c *Client) DialContext(ctx context.Context, network, address string) (net.
 	return &connection{Conn: conn, stop: closeOnCancel}, nil
 }
 
-func (c *Client) OpenUserBus(ctx context.Context, path string) (io.ReadWriteCloser, error) {
+func (c *Client) OpenBus(ctx context.Context, path string, system bool) (io.ReadWriteCloser, error) {
+	if path == "" && system {
+		path = "/run/dbus/system_bus_socket"
+	}
+
 	if path == "" {
 		path = fmt.Sprintf("/run/user/%d/bus", os.Geteuid())
 	}

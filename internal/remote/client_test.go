@@ -241,3 +241,36 @@ func TestCommandsDoNotRequireSFTP(t *testing.T) {
 	_, err = client.ReadFile(filepath.Join(t.TempDir(), "missing"))
 	require.ErrorContains(t, err, "open SFTP")
 }
+
+func TestSystemDeploymentUsesLoginSFTP(t *testing.T) {
+	t.Parallel()
+
+	config := testServer(t)
+	config.System = true
+	config.User = "root"
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	client, err := Connect(ctx, config)
+	require.NoError(t, err)
+
+	defer client.Close()
+
+	dir := t.TempDir()
+	lease, release, err := client.Lock(ctx, filepath.Join(dir, "config.lock"), true)
+	require.NoError(t, err)
+
+	defer release()
+
+	source := filepath.Join(dir, "stage/app.service")
+	dest := filepath.Join(dir, "systemd/system/app.service")
+
+	require.NoError(t, client.Upload(source, []byte("new"), 0644))
+	require.NoError(t, client.InstallFile(lease, source, dest))
+
+	body, err := client.ReadFile(dest)
+	require.NoError(t, err)
+	require.Equal(t, "new", string(body))
+	require.NoError(t, client.Remove(dest))
+}

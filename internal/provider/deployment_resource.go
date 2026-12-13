@@ -5,7 +5,7 @@ package provider
 
 import (
 	"context"
-	"crypto/rand"
+	"fmt"
 	"slices"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -33,6 +33,7 @@ type deploymentAccess interface {
 }
 
 type deploymentResource struct {
+	scope  scope
 	access deploymentAccess
 }
 
@@ -54,7 +55,7 @@ func (r *deploymentResource) Metadata(_ context.Context, req resource.MetadataRe
 
 func (r *deploymentResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "A named deployment on a rootless Podman host: Quadlets, native user units and configuration files. Any file, trigger or activation policy change activates the whole deployment. One host record tracks ownership and the successfully applied revision. Files declared in configuration become managed, including existing files. Overlapping deployments are rejected. Systemd and Quadlet interpret drop-ins. File replacements are individually atomic; a failed activation is retried by a subsequent apply. Destroy stops recorded units and removes recorded files; application data, volumes and networks stay. Systemd dependencies and unit commands may affect other workloads and remain the author's responsibility.",
+		MarkdownDescription: "A named deployment of Quadlets and native units in the selected scope. Any file, trigger or activation policy change activates the whole deployment. One host record tracks ownership and the successfully applied revision. User deployments adopt existing files. System deployments reject unowned files and unit names. Overlapping deployments are rejected. Systemd and Quadlet interpret drop-ins. File replacements are individually atomic; a failed activation is retried by a subsequent apply. Destroy stops recorded units and removes recorded files; application data, volumes and networks stay. Systemd dependencies and unit commands may affect other workloads and remain the author's responsibility.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
 				Computed:      true,
@@ -63,7 +64,7 @@ func (r *deploymentResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			"name": schema.StringAttribute{
 				Required:            true,
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.RequiresReplace()},
-				MarkdownDescription: "Deployment name, unique for the host user. Use 1–64 letters, digits, dots, underscores or hyphens, starting with a letter or digit. Changing it replaces the deployment.",
+				MarkdownDescription: "Deployment name, unique within the host scope and, for user scope, the target account. Use 1–64 letters, digits, dots, underscores or hyphens, starting with a letter or digit. Changing it replaces the deployment.",
 			},
 			"applied_revision": schema.StringAttribute{
 				Computed:            true,
@@ -72,7 +73,7 @@ func (r *deploymentResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			"files": schema.MapAttribute{
 				Required:            true,
 				ElementType:         types.StringType,
-				MarkdownDescription: "Path relative to ~/.config to content. Configuration lands in the state; reference secrets instead of embedding them.",
+				MarkdownDescription: "File contents keyed by path relative to the user configuration directory or /etc. System scope accepts Quadlets in containers/systemd/ and native units in systemd/system/, plus their own .d/*.conf drop-ins. Configuration lands in the state; reference secrets instead of embedding them.",
 			},
 			"units": schema.SetAttribute{
 				Computed: true, ElementType: types.StringType,
@@ -111,6 +112,7 @@ func (r *deploymentResource) Configure(_ context.Context, req resource.Configure
 	}
 
 	r.access = access
+	r.scope = access.scope
 }
 
 func (m deploymentModel) payload(ctx context.Context) (deployment.Payload, diag.Diagnostics) {
@@ -147,13 +149,26 @@ func (m deploymentModel) known(ctx context.Context) bool {
 	return true
 }
 
-func (m deploymentModel) validate(ctx context.Context) diag.Diagnostics {
+func (m deploymentModel) validate(ctx context.Context, target scope) diag.Diagnostics {
 	payload, diagnostics := m.payload(ctx)
 	if diagnostics.HasError() {
 		return diagnostics
 	}
 
-	if err := payload.Validate(); err != nil {
+	if err := payload.Validate(target == systemScope); err != nil {
+		// ValidateResourceConfig can run before the provider has been
+		// configured. Defer the scope choice until plan in that case.
+		if target == "" && len(payload.Enable) > 0 {
+			systemErr := payload.Validate(true)
+			if systemErr == nil {
+				return diagnostics
+			}
+
+			if err.Error() != systemErr.Error() {
+				err = fmt.Errorf("user scope: %v\nsystem scope: %v", err, systemErr)
+			}
+		}
+
 		diagnostics.AddError("Invalid deployment description", err.Error())
 	}
 
@@ -178,10 +193,16 @@ func (r *deploymentResource) ValidateConfig(ctx context.Context, req resource.Va
 		return
 	}
 
-	resp.Diagnostics.Append(model.validate(ctx)...)
+	resp.Diagnostics.Append(model.validate(ctx, r.scope)...)
 }
 
 func (r *deploymentResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	resp.Diagnostics.Append(r.scope.checkState(ctx, req.State)...)
+
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	if req.Plan.Raw.IsNull() {
 		return
 	}
@@ -210,7 +231,7 @@ func (r *deploymentResource) ModifyPlan(ctx context.Context, req resource.Modify
 		return
 	}
 
-	resp.Diagnostics.Append(model.validate(ctx)...)
+	resp.Diagnostics.Append(model.validate(ctx, r.scope)...)
 
 	if resp.Diagnostics.HasError() {
 		return
@@ -223,7 +244,7 @@ func (r *deploymentResource) ModifyPlan(ctx context.Context, req resource.Modify
 		return
 	}
 
-	revision := types.StringValue(deployment.Digest(payload))
+	revision := types.StringValue(payload.Digest())
 	if !model.AppliedRevision.Equal(revision) {
 		model.Units = types.SetUnknown(types.StringType)
 	}
@@ -240,7 +261,7 @@ func (r *deploymentResource) Create(ctx context.Context, req resource.CreateRequ
 		return
 	}
 
-	model.ID = types.StringValue(rand.Text())
+	model.ID = types.StringValue(r.scope.newOwner())
 	claimed, diagnostics := r.apply(ctx, &model)
 	resp.Diagnostics.Append(diagnostics...)
 	// Preserve the owner after a partial or uncertain create so Terraform can
@@ -251,6 +272,12 @@ func (r *deploymentResource) Create(ctx context.Context, req resource.CreateRequ
 }
 
 func (r *deploymentResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	resp.Diagnostics.Append(r.scope.checkState(ctx, req.State)...)
+
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	var model deploymentModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &model)...)
 
@@ -272,7 +299,7 @@ func (r *deploymentResource) apply(ctx context.Context, model *deploymentModel) 
 		return false, diagnostics
 	}
 
-	diagnostics.Append(model.validate(ctx)...)
+	diagnostics.Append(model.validate(ctx, r.scope)...)
 
 	if diagnostics.HasError() {
 		return false, diagnostics
@@ -295,7 +322,7 @@ func (r *deploymentResource) apply(ctx context.Context, model *deploymentModel) 
 		return result.Claimed, diagnostics
 	}
 
-	model.AppliedRevision = types.StringValue(deployment.Digest(payload))
+	model.AppliedRevision = types.StringValue(payload.Digest())
 
 	return result.Claimed, diagnostics
 }
@@ -305,6 +332,7 @@ func (r *deploymentResource) apply(ctx context.Context, model *deploymentModel) 
 func (r *deploymentResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var model deploymentModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &model)...)
+	resp.Diagnostics.Append(r.scope.checkOwner(model.ID.ValueString())...)
 
 	if resp.Diagnostics.HasError() {
 		return
@@ -348,6 +376,7 @@ func (r *deploymentResource) Read(ctx context.Context, req resource.ReadRequest,
 func (r *deploymentResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var model deploymentModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &model)...)
+	resp.Diagnostics.Append(r.scope.checkOwner(model.ID.ValueString())...)
 
 	if resp.Diagnostics.HasError() {
 		return
@@ -381,6 +410,12 @@ func (r *deploymentResource) ImportState(ctx context.Context, req resource.Impor
 	})
 	if err != nil {
 		resp.Diagnostics.AddError("Cannot import deployment", err.Error())
+		return
+	}
+
+	resp.Diagnostics.Append(r.scope.checkOwner(id)...)
+
+	if resp.Diagnostics.HasError() {
 		return
 	}
 

@@ -15,10 +15,9 @@ import (
 )
 
 type Command struct {
-	Name  string
-	Args  []string
-	Env   []string
-	Stdin io.Reader
+	Name string
+	Args []string
+	Env  []string
 	// CaptureStderr includes bounded diagnostics in errors. Enable only for
 	// commands whose output cannot contain secret values.
 	CaptureStderr bool
@@ -57,16 +56,14 @@ type Session interface {
 	Files
 	Runner
 	DialContext(context.Context, string, string) (net.Conn, error)
-	// OpenUserBus opens a D-Bus byte stream. An empty path selects the user's default bus.
-	OpenUserBus(ctx context.Context, path string) (io.ReadWriteCloser, error)
+	// OpenBus opens a D-Bus stream. An empty path selects the scope's default bus.
+	OpenBus(ctx context.Context, path string, system bool) (io.ReadWriteCloser, error)
 	Lock(ctx context.Context, name string, exclusive bool) (context.Context, func(), error)
 	Close()
 }
 
-type Open func(context.Context) (Session, error)
-
 func UserID(ctx context.Context, runner Runner) (int, error) {
-	output, err := runner.Run(ctx, Command{Name: "id", Args: []string{"-u"}})
+	output, err := runner.Run(ctx, Command{Name: "id", Args: []string{"-u"}, CaptureStderr: true})
 	if err != nil {
 		return 0, err
 	}

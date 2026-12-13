@@ -6,16 +6,45 @@ terraform {
   }
 }
 
+# Both connections verify the host against ~/.ssh/known_hosts.
 provider "quadlet" {
-  host             = "192.0.2.10"
-  user             = "deploy"
-  private_key_file = "~/.ssh/id_ed25519"
-  host_key         = "ssh-ed25519 AAAA..."
+  alias = "user"
+  host  = "192.0.2.10"
+  user  = "homelab"
 }
 
-# Alternative: manage the Linux machine running Terraform as its process user.
-# Omit host, user and every other SSH argument when using local mode.
 provider "quadlet" {
-  alias     = "local"
-  transport = "local"
+  alias            = "system"
+  host             = "192.0.2.10"
+  user             = "root"
+  private_key_file = "~/.ssh/quadlet_system"
+  scope            = "system"
+}
+
+resource "quadlet_deployment" "user_app" {
+  provider = quadlet.user
+  name     = "example"
+  files = {
+    "containers/systemd/example.container" = <<-UNIT
+      [Container]
+      Image=docker.io/library/redis:alpine
+      [Install]
+      WantedBy=default.target
+    UNIT
+  }
+  restart = ["example.service"]
+}
+
+resource "quadlet_deployment" "system_app" {
+  provider = quadlet.system
+  name     = "example"
+  files = {
+    "containers/systemd/example.container" = <<-UNIT
+      [Container]
+      Image=docker.io/library/redis:alpine
+      [Install]
+      WantedBy=multi-user.target
+    UNIT
+  }
+  restart = ["example.service"]
 }

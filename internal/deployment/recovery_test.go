@@ -12,12 +12,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/host"
 )
 
 type failedCommit struct {
-	host.Files
+	engineHost
 	afterWrite bool
 }
 
@@ -25,7 +23,7 @@ func (h failedCommit) WriteFile(ctx context.Context, name string, data []byte, m
 	var state record
 
 	if path.Base(name) != recordFile {
-		return h.Files.WriteFile(ctx, name, data, mode)
+		return h.engineHost.WriteFile(ctx, name, data, mode)
 	}
 
 	if err := json.Unmarshal(data, &state); err != nil {
@@ -33,11 +31,11 @@ func (h failedCommit) WriteFile(ctx context.Context, name string, data []byte, m
 	}
 
 	if state.Revision == "" {
-		return h.Files.WriteFile(ctx, name, data, mode)
+		return h.engineHost.WriteFile(ctx, name, data, mode)
 	}
 
 	if h.afterWrite {
-		if err := h.Files.WriteFile(ctx, name, data, mode); err != nil {
+		if err := h.engineHost.WriteFile(ctx, name, data, mode); err != nil {
 			return err
 		}
 	}
@@ -52,7 +50,7 @@ func TestCommitFailurePreservesRecoveryOrCompletedRevision(t *testing.T) {
 			require.NoError(t, apply(t.Context(), engine, payload))
 
 			payload.Files["app/added.conf"] = "new file"
-			engine.Host = failedCommit{Files: files, afterWrite: afterWrite}
+			engine.Host = failedCommit{engineHost: files, afterWrite: afterWrite}
 			require.ErrorContains(t, apply(t.Context(), engine, payload), "commit response lost")
 
 			engine.Host = files
@@ -61,7 +59,7 @@ func TestCommitFailurePreservesRecoveryOrCompletedRevision(t *testing.T) {
 			require.Equal(t, payload.Files, snapshot.Files)
 
 			if afterWrite {
-				require.Equal(t, Digest(payload), snapshot.Revision)
+				require.Equal(t, payload.Digest(), snapshot.Revision)
 			} else {
 				require.Empty(t, snapshot.Revision)
 			}
@@ -80,7 +78,7 @@ func TestCommitFailurePreservesRecoveryOrCompletedRevision(t *testing.T) {
 }
 
 func TestRecoveryRetiresFilesFromAnAbandonedUpdate(t *testing.T) {
-	engine, files, units, payload := fixture(t)
+	engine, _, units, payload := fixture(t)
 	require.NoError(t, apply(t.Context(), engine, payload))
 
 	payload.Files["app/abandoned.conf"] = "partially installed"
@@ -96,8 +94,8 @@ func TestRecoveryRetiresFilesFromAnAbandonedUpdate(t *testing.T) {
 	require.NoError(t, apply(t.Context(), engine, payload))
 	require.NoFileExists(t, path.Join(engine.Paths.Config, "app/abandoned.conf"))
 
-	state, err := readRecord(files, engine.StateDir())
+	state, err := engine.readRecord(engine.stateDir())
 	require.NoError(t, err)
 	require.NotContains(t, state.Files, "app/abandoned.conf")
-	require.Equal(t, Digest(payload), state.Revision)
+	require.Equal(t, payload.Digest(), state.Revision)
 }

@@ -20,7 +20,7 @@ func TestGeneratorErrorIncludesFileAndReason(t *testing.T) {
 	file := filepath.Join(stage, "files/containers/systemd/app.container")
 	require.NoError(t, client.Upload(file, []byte("[Container]\nImage=example.invalid/app:1\nDefinitelyInvalidOption=yes\n"), 0644))
 
-	_, err := (Validator{Host: client}).Discover(t.Context(), stage)
+	_, err := Discover(t.Context(), client, stage, false)
 	require.ErrorContains(t, err, "app.container")
 	require.ErrorContains(t, err, "DefinitelyInvalidOption")
 }
@@ -63,8 +63,7 @@ func TestGeneratedAliasesAreOwned(t *testing.T) {
 	file := filepath.Join(stage, "files/containers/systemd/app.container")
 	require.NoError(t, client.Upload(file, []byte("[Container]\nImage=example.invalid/app:1\n[Install]\nAlias=app-alias.service\nWantedBy=default.target\n"), 0644))
 
-	validator := Validator{Host: client}
-	units, err := validator.Discover(t.Context(), stage)
+	units, err := Discover(t.Context(), client, stage, false)
 	require.NoError(t, err)
 	require.Equal(t, []string{"app-alias.service", "app.service"}, units)
 
@@ -75,6 +74,26 @@ func TestGeneratedAliasesAreOwned(t *testing.T) {
 
 	require.NoError(t, client.Upload(filepath.Join(stage, "files/systemd/user/app-alias.service"), []byte("[Service]\nExecStart=/bin/true\n"), 0644))
 
-	_, err = validator.Discover(t.Context(), stage)
+	_, err = Discover(t.Context(), client, stage, false)
 	require.ErrorContains(t, err, "both a native file and Quadlet generate app-alias.service")
+}
+
+func TestSystemDiscoveryWithHostGenerator(t *testing.T) {
+	t.Parallel()
+
+	client := generatorClient(t)
+	stage := t.TempDir()
+
+	for name, content := range map[string]string{
+		"containers/systemd/app.container": "[Container]\nImage=example.invalid/app:1\n[Install]\nWantedBy=multi-user.target\n",
+		"systemd/system/boot.target":       "[Unit]\nWants=app.service\n",
+		"systemd/user/ignored.target":      "[Unit]\nWants=app.service\n",
+	} {
+		require.NoError(t, client.Upload(filepath.Join(stage, "files", name), []byte(content), 0644))
+	}
+
+	units, err := Discover(t.Context(), client, stage, true)
+	require.NoError(t, err)
+	require.Equal(t, []string{"app.service", "boot.target"}, units)
+	require.FileExists(t, filepath.Join(stage, "generated/multi-user.target.wants/app.service"))
 }

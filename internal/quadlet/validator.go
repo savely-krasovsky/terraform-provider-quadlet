@@ -16,31 +16,39 @@ import (
 	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/systemd"
 )
 
-type Host interface {
+type generatorHost interface {
 	host.Runner
 	Stat(string) (fs.FileInfo, error)
 	Mkdir(string, fs.FileMode) error
 	ReadDir(string) ([]string, error)
 }
 
-type Validator struct{ Host Host }
+// NativeDir returns the native unit directory relative to the configuration root.
+func NativeDir(system bool) string {
+	if system {
+		return "systemd/system/"
+	}
 
-func (v Validator) Discover(ctx context.Context, stage string) ([]string, error) {
-	_, err := v.Host.Stat(path.Join(stage, "files/containers/systemd"))
+	return "systemd/user/"
+}
+
+// Discover validates the staged Quadlets and returns all generated and native units.
+func Discover(ctx context.Context, h generatorHost, stage string, system bool) ([]string, error) {
+	_, err := h.Stat(path.Join(stage, "files/containers/systemd"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
 
 	if err == nil {
-		if err := v.generate(ctx, stage); err != nil {
+		if err := generate(ctx, h, stage, system); err != nil {
 			return nil, err
 		}
 	}
 
 	var units []string
 
-	for _, directory := range []string{"generated", "files/systemd/user"} {
-		names, err := v.Host.ReadDir(path.Join(stage, directory))
+	for _, directory := range []string{"generated", path.Join("files", NativeDir(system))} {
+		names, err := h.ReadDir(path.Join(stage, directory))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -50,7 +58,7 @@ func (v Validator) Discover(ctx context.Context, stage string) ([]string, error)
 		}
 
 		for _, name := range names {
-			info, err := v.Host.Stat(path.Join(stage, directory, name))
+			info, err := h.Stat(path.Join(stage, directory, name))
 			if err != nil {
 				return nil, err
 			}
@@ -76,14 +84,14 @@ func (v Validator) Discover(ctx context.Context, stage string) ([]string, error)
 	return units, nil
 }
 
-func (v Validator) generate(ctx context.Context, stage string) error {
+func generate(ctx context.Context, h generatorHost, stage string, system bool) error {
 	generator := ""
 
 	for _, name := range []string{
 		"/usr/libexec/podman/quadlet",
 		"/usr/lib/systemd/system-generators/podman-system-generator",
 	} {
-		info, err := v.Host.Stat(name)
+		info, err := h.Stat(name)
 		if err == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0 {
 			generator = name
 
@@ -96,13 +104,18 @@ func (v Validator) generate(ctx context.Context, stage string) error {
 	}
 
 	generated := path.Join(stage, "generated")
-	if err := v.Host.Mkdir(generated, 0700); err != nil {
+	if err := h.Mkdir(generated, 0700); err != nil {
 		return err
 	}
 
-	_, err := v.Host.Run(ctx, host.Command{
+	args := []string{"--no-kmsg-log", generated}
+	if !system {
+		args = append([]string{"--user"}, args...)
+	}
+
+	_, err := h.Run(ctx, host.Command{
 		Name:          generator,
-		Args:          []string{"--user", "--no-kmsg-log", generated},
+		Args:          args,
 		Env:           []string{"QUADLET_UNIT_DIRS=" + path.Join(stage, "files/containers/systemd")},
 		CaptureStderr: true,
 	})

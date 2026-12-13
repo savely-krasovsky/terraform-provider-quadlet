@@ -21,9 +21,9 @@ func TestActivationPolicyValidation(t *testing.T) {
 				Files:   map[string]string{"containers/systemd/app.container": "[Container]\nImage=app\n"},
 				Restart: []string{"app.service"},
 			}
-			require.NoError(t, payload.Validate())
+			require.NoError(t, payload.Validate(false))
 			change(&payload)
-			require.Error(t, payload.Validate())
+			require.Error(t, payload.Validate(false))
 		})
 	}
 }

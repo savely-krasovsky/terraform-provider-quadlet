@@ -14,9 +14,12 @@ import (
 
 type Directories struct{ Config, State string }
 
-// UserDirectories asks the host for its XDG directories, which is where Quadlet and
-// the user manager look and where the deployment keeps its ownership record.
-func UserDirectories(ctx context.Context, h host.Runner) (Directories, error) {
+// ResolveDirectories uses fixed system roots or the target user's XDG paths.
+func ResolveDirectories(ctx context.Context, h host.Runner, system bool) (Directories, error) {
+	if system {
+		return Directories{Config: "/etc", State: "/var/lib"}, nil
+	}
+
 	output, err := h.Run(ctx, host.Command{Name: "systemd-path", Args: []string{"user-configuration", "user-state-private"}})
 	if err != nil {
 		return Directories{}, err

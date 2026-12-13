@@ -24,6 +24,7 @@ import (
 )
 
 type Config struct {
+	System                   bool
 	Host                     string
 	Port                     int
 	User                     string
@@ -35,6 +36,7 @@ type Config struct {
 
 type Client struct {
 	ssh       *ssh.Client
+	system    bool
 	fs        *sftp.Client
 	filesMu   sync.Mutex
 	closeOnce sync.Once
@@ -112,7 +114,7 @@ func Connect(ctx context.Context, config Config) (*Client, error) {
 	_ = conn.SetDeadline(time.Time{})
 	sshClient := ssh.NewClient(connection, channels, requests)
 
-	return &Client{ssh: sshClient}, nil
+	return &Client{ssh: sshClient, system: config.System}, nil
 }
 
 var _ host.Session = (*Client)(nil)
@@ -147,6 +149,10 @@ func (c *Client) Close() {
 
 // DialContext forwards a TCP connection or Unix socket with a bounded dial.
 func (c *Client) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if c.system && network == "unix" {
+		return c.dialPodman(ctx, address)
+	}
+
 	return c.ssh.DialContext(ctx, network, address)
 }
 

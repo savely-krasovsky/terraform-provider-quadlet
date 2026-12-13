@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/podman"
 	"testing"
 
 	frameworkprovider "github.com/hashicorp/terraform-plugin-framework/provider"
@@ -16,6 +15,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/stretchr/testify/require"
+
+	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/podman"
 )
 
 type memorySecret struct {
@@ -27,7 +28,7 @@ type memorySecret struct {
 	beforeRemove func()
 }
 
-func (s *memorySecret) Create(_ context.Context, name, owner, version, value string) (string, error) {
+func (s *memorySecret) Create(_ context.Context, _, owner, version, value string) (string, error) {
 	if s.fail {
 		return "", errors.New("installation failed")
 	}
@@ -36,9 +37,7 @@ func (s *memorySecret) Create(_ context.Context, name, owner, version, value str
 		return "", errors.New("secret name in use")
 	}
 
-	s.secret.ID = rand.Text()
-	s.secret.Spec.Name = name
-	s.secret.Spec.Labels = map[string]string{podman.OwnerLabel: owner, podman.VersionLabel: version}
+	s.secret = podman.Secret{ID: rand.Text(), Owner: owner, Version: &version}
 
 	s.present, s.value = true, value
 	if s.loseResponse {
@@ -85,7 +84,7 @@ func (p secretLifecycleProvider) Resources(context.Context) []func() resource.Re
 func (p secretLifecycleProvider) Configure(ctx context.Context, req frameworkprovider.ConfigureRequest, resp *frameworkprovider.ConfigureResponse) {
 	p.Provider.Configure(ctx, req, resp)
 
-	resp.ResourceData = p.client
+	resp.ResourceData = nil
 }
 
 func TestSecretOwnershipAndRecovery(t *testing.T) {
@@ -157,7 +156,7 @@ func TestSecretOwnershipAndRecovery(t *testing.T) {
 	require.Equal(t, "foreign", client.value)
 
 	// An unlabelled secret cannot be adopted implicitly or through import.
-	client.secret.Spec.Labels = nil
+	client.secret.Owner, client.secret.Version = "", nil
 	imported, err := server.ImportResourceState(t.Context(), &tfprotov6.ImportResourceStateRequest{TypeName: name, ID: "password"})
 	require.NoError(t, err)
 	require.NotEmpty(t, imported.Diagnostics)
@@ -171,7 +170,7 @@ func TestSecretOwnershipAndRecovery(t *testing.T) {
 
 	var owner string
 	require.NoError(t, state["id"].As(&owner))
-	require.Equal(t, owner, client.secret.Spec.Labels[podman.OwnerLabel])
+	require.Equal(t, owner, client.secret.Owner)
 	require.True(t, state["value_wo"].IsNull())
 
 	imported, err = server.ImportResourceState(t.Context(), &tfprotov6.ImportResourceStateRequest{TypeName: name, ID: "password"})
@@ -214,7 +213,7 @@ func TestSecretOwnershipAndRecovery(t *testing.T) {
 	updated = apply(created.NewState, updateConfig)
 	require.NotEmpty(t, updated.Diagnostics)
 	require.Equal(t, "concurrent-value", client.value)
-	require.Equal(t, "concurrent-owner", client.secret.Spec.Labels[podman.OwnerLabel])
+	require.Equal(t, "concurrent-owner", client.secret.Owner)
 }
 
 // proposed overlays configuration on prior state, as Terraform Core does for
@@ -362,4 +361,46 @@ func TestSecretInstallationRevision(t *testing.T) {
 
 	noop := planConfig(t, consumer, activated.NewState, proposed(t, deploymentSchema, activated.NewState, changed), changed)
 	require.Equal(t, attributes(t, consumerType, activated.NewState), attributes(t, consumerType, noop.PlannedState))
+}
+
+func TestSecretVersionOnRefreshAndImport(t *testing.T) {
+	t.Parallel()
+
+	const resourceName = "quadlet_podman_secret"
+
+	for _, tc := range []struct {
+		name      string
+		version   *string
+		refreshed string
+		imported  tftypes.Value
+	}{
+		{"absent", nil, "prior", tftypes.NewValue(tftypes.String, nil)},
+		{"empty", new(""), "", tftypes.NewValue(tftypes.String, "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := &memorySecret{present: true, secret: podman.Secret{ID: "native-id", Owner: "owner", Version: tc.version}}
+			server := providerserver.NewProtocol6(secretLifecycleProvider{Provider: New("test")(), client: client})()
+			schemas, err := server.GetProviderSchema(t.Context(), &tfprotov6.GetProviderSchemaRequest{})
+			require.NoError(t, err)
+
+			typ, state := object(t, schemas.ResourceSchemas[resourceName], map[string]any{
+				"name": "app", "id": "owner", "version": "prior",
+			})
+			read, err := server.ReadResource(t.Context(), &tfprotov6.ReadResourceRequest{TypeName: resourceName, CurrentState: state})
+			require.NoError(t, err)
+			require.Empty(t, read.Diagnostics)
+			require.Equal(t, tftypes.NewValue(tftypes.String, tc.refreshed), attributes(t, typ, read.NewState)["version"])
+
+			imported, err := server.ImportResourceState(t.Context(), &tfprotov6.ImportResourceStateRequest{TypeName: resourceName, ID: "app"})
+			require.NoError(t, err)
+			require.Empty(t, imported.Diagnostics)
+			require.Len(t, imported.ImportedResources, 1)
+
+			values := attributes(t, typ, imported.ImportedResources[0].State)
+			require.Equal(t, tc.imported, values["version"])
+			require.True(t, values["value_wo"].IsNull())
+		})
+	}
 }

@@ -14,7 +14,7 @@ import (
 
 // Native [Install] links affect a loaded target only after a manager reload.
 type linkedTarget struct {
-	Units
+	unitManager
 	links, loaded, started []string
 }
 
@@ -162,7 +162,7 @@ func TestRecoveryCleansEnablementFromFailedCreate(t *testing.T) {
 
 	require.NoError(t, apply(t.Context(), engine, payload))
 	require.Contains(t, units.disabled, "worker.service")
-	require.FileExists(t, path.Join(engine.StateDir(), recordFile))
+	require.FileExists(t, path.Join(engine.stateDir(), recordFile))
 }
 
 func TestRecordedEnablementCannotEscapeOwnership(t *testing.T) {
@@ -171,11 +171,11 @@ func TestRecordedEnablementCannotEscapeOwnership(t *testing.T) {
 
 	var record record
 
-	_, err := readJSON(host, path.Join(engine.StateDir(), recordFile), &record)
+	_, err := readJSON(host, path.Join(engine.stateDir(), recordFile), &record)
 	require.NoError(t, err)
 
 	record.Enabled = []string{"unmanaged.service"}
-	require.NoError(t, writeJSON(t.Context(), host, path.Join(engine.StateDir(), recordFile), record))
+	require.NoError(t, writeJSON(t.Context(), host, path.Join(engine.stateDir(), recordFile), record))
 
 	_, err = engine.Apply(t.Context(), payload)
 	require.ErrorContains(t, err, "unowned unit")
@@ -197,7 +197,7 @@ func TestActivationCannotEscapeDiscoveredOwnership(t *testing.T) {
 		require.Empty(t, host.installed)
 		require.Empty(t, units.restarted)
 		require.Empty(t, units.conditional)
-		require.NoFileExists(t, path.Join(engine.StateDir(), recordFile))
+		require.NoFileExists(t, path.Join(engine.stateDir(), recordFile))
 	}
 }
 

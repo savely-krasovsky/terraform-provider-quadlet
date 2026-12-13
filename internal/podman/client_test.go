@@ -78,11 +78,14 @@ func TestSecretsOverTheSocket(t *testing.T) {
 	_, err = client.Create(t.Context(), "app", "another-owner", "1", "second\n")
 	require.Error(t, err)
 	require.Equal(t, "first\n", secrets["app"])
-	require.Equal(t, "owner", labels[OwnerLabel])
+	require.Equal(t, map[string]string{
+		"io.terraform.quadlet.owner":   "owner",
+		"io.terraform.quadlet.version": "1",
+	}, labels)
 
 	found, err = client.Inspect(t.Context(), "app")
 	require.NoError(t, err)
-	require.NotNil(t, found)
+	require.Equal(t, &Secret{ID: "native-id", Owner: "owner", Version: new("1")}, found)
 
 	require.NoError(t, client.Remove(t.Context(), "native-id"))
 	require.NoError(t, client.Remove(t.Context(), "native-id"))
@@ -118,10 +121,35 @@ func TestHTTPClientHasNoHostDependency(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := New(server.Client(), server.URL)
+	client := newClient(server.Client(), server.URL)
 	defer client.Close()
 
 	found, err := client.Inspect(t.Context(), "app")
 	require.NoError(t, err)
-	require.NotNil(t, found)
+	require.Equal(t, &Secret{ID: "native-id"}, found)
+}
+
+func TestInspectMatchesExactNameAndPreservesEmptyVersion(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"ID":"native-id","Spec":{"Name":"app-token","Labels":{
+			"io.terraform.quadlet.owner":"owner",
+			"io.terraform.quadlet.version":""
+		}}}`)
+	}))
+	defer server.Close()
+
+	client := newClient(server.Client(), server.URL)
+	defer client.Close()
+
+	for _, name := range []string{"app", "native-id"} {
+		found, err := client.Inspect(t.Context(), name)
+		require.NoError(t, err)
+		require.Nil(t, found)
+	}
+
+	found, err := client.Inspect(t.Context(), "app-token")
+	require.NoError(t, err)
+	require.Equal(t, &Secret{ID: "native-id", Owner: "owner", Version: new("")}, found)
 }

@@ -28,7 +28,9 @@ func TestPreparePreservesExistingConfigPermissions(t *testing.T) {
 		root := t.TempDir()
 		paths := Paths{Config: path.Join(root, "config"), State: path.Join(root, "state")}
 		require.NoError(t, os.Mkdir(paths.Config, mode))
-		require.NoError(t, Prepare(t.Context(), client, paths))
+
+		engine := Engine{Host: client, Paths: paths}
+		require.NoError(t, engine.Prepare(t.Context()))
 
 		info, err := os.Stat(paths.Config)
 		require.NoError(t, err)

@@ -5,7 +5,6 @@ package provider
 
 import (
 	"context"
-	"crypto/rand"
 	"fmt"
 	"regexp"
 
@@ -33,6 +32,7 @@ var (
 var secretName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
 
 type secretResource struct {
+	scope  scope
 	access secretAccess
 }
 
@@ -85,7 +85,7 @@ func (r *secretResource) Configure(_ context.Context, req resource.ConfigureRequ
 		return
 	}
 
-	access, ok := req.ProviderData.(secretAccess)
+	access, ok := req.ProviderData.(*access)
 	if !ok {
 		resp.Diagnostics.AddError("Unexpected provider data", "expected host access configured by the provider")
 
@@ -93,6 +93,7 @@ func (r *secretResource) Configure(_ context.Context, req resource.ConfigureRequ
 	}
 
 	r.access = access
+	r.scope = access.scope
 }
 
 func (r *secretResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
@@ -122,7 +123,7 @@ func (r *secretResource) Create(ctx context.Context, req resource.CreateRequest,
 		return
 	}
 
-	model.ID = types.StringValue(rand.Text())
+	model.ID = types.StringValue(r.scope.newOwner())
 	claimed, diagnostics := r.install(ctx, req.Config, &model)
 	resp.Diagnostics.Append(diagnostics...)
 
@@ -134,6 +135,12 @@ func (r *secretResource) Create(ctx context.Context, req resource.CreateRequest,
 }
 
 func (r *secretResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	resp.Diagnostics.Append(r.scope.checkState(ctx, req.State)...)
+
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
 		return
 	}
@@ -148,6 +155,12 @@ func (r *secretResource) ModifyPlan(ctx context.Context, req resource.ModifyPlan
 }
 
 func (r *secretResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
+	resp.Diagnostics.Append(r.scope.checkState(ctx, req.State)...)
+
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	var model secretModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &model)...)
 
@@ -190,7 +203,7 @@ func (r *secretResource) install(ctx context.Context, config tfsdk.Config, model
 		}
 
 		if secret != nil {
-			if secret.Spec.Labels[podman.OwnerLabel] != owner {
+			if secret.Owner != owner {
 				return fmt.Errorf("secret %q already exists and belongs to another owner", name)
 			}
 
@@ -219,6 +232,7 @@ func (r *secretResource) install(ctx context.Context, config tfsdk.Config, model
 func (r *secretResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
 	var model secretModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &model)...)
+	resp.Diagnostics.Append(r.scope.checkOwner(model.ID.ValueString())...)
 
 	if resp.Diagnostics.HasError() {
 		return
@@ -236,14 +250,14 @@ func (r *secretResource) Read(ctx context.Context, req resource.ReadRequest, res
 		return
 	}
 
-	if secret == nil || secret.Spec.Labels[podman.OwnerLabel] != model.ID.ValueString() {
+	if secret == nil || secret.Owner != model.ID.ValueString() {
 		resp.State.RemoveResource(ctx)
 		return
 	}
 
 	model.Revision = types.StringValue(secret.ID)
-	if version, present := secret.Spec.Labels[podman.VersionLabel]; present {
-		model.Version = types.StringValue(version)
+	if secret.Version != nil {
+		model.Version = types.StringValue(*secret.Version)
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &model)...)
@@ -252,6 +266,7 @@ func (r *secretResource) Read(ctx context.Context, req resource.ReadRequest, res
 func (r *secretResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
 	var model secretModel
 	resp.Diagnostics.Append(req.State.Get(ctx, &model)...)
+	resp.Diagnostics.Append(r.scope.checkOwner(model.ID.ValueString())...)
 
 	if resp.Diagnostics.HasError() {
 		return
@@ -263,7 +278,7 @@ func (r *secretResource) Delete(ctx context.Context, req resource.DeleteRequest,
 			return err
 		}
 
-		if secret.Spec.Labels[podman.OwnerLabel] != model.ID.ValueString() {
+		if secret.Owner != model.ID.ValueString() {
 			return nil
 		}
 
@@ -290,16 +305,22 @@ func (r *secretResource) ImportState(ctx context.Context, req resource.ImportSta
 		return
 	}
 
-	if secret == nil || secret.Spec.Labels[podman.OwnerLabel] == "" {
+	if secret == nil || secret.Owner == "" {
 		resp.Diagnostics.AddError("Cannot import secret", "no secret managed by this provider exists at that name")
 		return
 	}
 
+	resp.Diagnostics.Append(r.scope.checkOwner(secret.Owner)...)
+
+	if resp.Diagnostics.HasError() {
+		return
+	}
+
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("name"), req.ID)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), secret.Spec.Labels[podman.OwnerLabel])...)
+	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), secret.Owner)...)
 	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("revision"), secret.ID)...)
 
-	if version, present := secret.Spec.Labels[podman.VersionLabel]; present {
-		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("version"), version)...)
+	if secret.Version != nil {
+		resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("version"), *secret.Version)...)
 	}
 }

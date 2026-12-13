@@ -1,7 +1,7 @@
 // Copyright Savely Krasovsky 2026
 // SPDX-License-Identifier: MPL-2.0
 
-// Package deployment applies a user configuration tree to a rootless Podman host.
+// Package deployment applies a configuration tree to a Podman host.
 package deployment
 
 import (
@@ -14,36 +14,45 @@ import (
 	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/host"
 )
 
-type Quadlets interface {
-	Discover(context.Context, string) ([]string, error)
-}
-
-// Units is the systemd user manager.
-type Units interface {
+type unitManager interface {
 	Reload(context.Context) error
 	Enable(context.Context, []string) error
 	Disable(context.Context, []string) error
 	Loaded(context.Context, []string) ([]string, error)
+	UnitSources(context.Context, []string) (map[string]string, error)
+	Active(context.Context, string) (bool, error)
 	Stop(context.Context, []string) error
 	Restart(context.Context, []string) error
 	TryRestart(context.Context, []string) error
 }
 
+type engineHost interface {
+	host.Files
+	host.Runner
+}
+
+// Engine manages a named deployment. Only writes require a systemd manager.
 type Engine struct {
-	Host     host.Files
-	Quadlets Quadlets
-	Units    Units
-	Paths    Paths
-	Name     string
-	ID       string
+	Host  engineHost
+	Units unitManager
+	Paths Paths
+	Name  string
+	ID    string
 }
 
 type Paths struct {
 	Config string
 	State  string
+	System bool
 }
 
-func Prepare(_ context.Context, h host.Files, p Paths) error {
+// Prepare creates the deployment directories before the first write lock.
+func (e Engine) Prepare(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	h, p := e.Host, e.Paths
 	if err := h.CheckPath(p.Config); err != nil {
 		return err
 	}

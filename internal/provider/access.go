@@ -14,13 +14,13 @@ import (
 	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/deployment"
 	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/host"
 	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/podman"
-	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/quadlet"
 	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/systemd"
 )
 
 // access composes feature adapters over one session per resource operation.
 type access struct {
-	open         host.Open
+	scope        scope
+	open         func(context.Context) (host.Session, error)
 	timeout      time.Duration
 	podmanSocket string
 	systemdBus   string
@@ -48,12 +48,27 @@ func (a *access) withHost(ctx context.Context, fn func(context.Context, host.Ses
 	stop := context.AfterFunc(ctx, client.Close)
 	defer func() { stop(); client.Close() }()
 
+	if a.scope == systemScope {
+		uid, err := host.UserID(ctx, client)
+		if err != nil {
+			return fmt.Errorf("check effective uid for system scope: %w", err)
+		}
+
+		if uid != 0 {
+			return fmt.Errorf("system scope requires root privileges, got uid %d: run locally as root or connect directly as root over SSH", uid)
+		}
+	}
+
 	return fn(ctx, client)
 }
 
 func (a *access) secrets(ctx context.Context, fn func(context.Context, secretClient) error) error {
 	return a.withHost(ctx, func(ctx context.Context, session host.Session) error {
 		socket := a.podmanSocket
+		if socket == "" && a.scope == systemScope {
+			socket = "/run/podman/podman.sock"
+		}
+
 		if socket == "" {
 			uid, err := host.UserID(ctx, session)
 			if err != nil {
@@ -74,16 +89,18 @@ func (a *access) secrets(ctx context.Context, fn func(context.Context, secretCli
 // lease on the same lock file so readers see a complete snapshot.
 func (a *access) engine(ctx context.Context, write bool, fn func(context.Context, deployment.Engine) error) error {
 	return a.withHost(ctx, func(ctx context.Context, session host.Session) error {
-		dirs, err := systemd.UserDirectories(ctx, session)
+		system := a.scope == systemScope
+
+		dirs, err := systemd.ResolveDirectories(ctx, session, system)
 		if err != nil {
 			return err
 		}
 
-		paths := deployment.Paths{Config: dirs.Config, State: path.Join(dirs.State, "terraform-quadlet")}
+		paths := deployment.Paths{Config: dirs.Config, State: path.Join(dirs.State, "terraform-quadlet"), System: system}
 
-		engine := deployment.Engine{Host: session, Paths: paths, Quadlets: quadlet.Validator{Host: session}}
+		engine := deployment.Engine{Host: session, Paths: paths}
 		if write {
-			if err := deployment.Prepare(ctx, session, paths); err != nil {
+			if err := engine.Prepare(ctx); err != nil {
 				return err
 			}
 		} else if _, err := session.Stat(paths.State); errors.Is(err, fs.ErrNotExist) {
@@ -99,12 +116,15 @@ func (a *access) engine(ctx context.Context, write bool, fn func(context.Context
 		defer release()
 
 		if write {
-			uid, err := host.UserID(ctx, session)
-			if err != nil {
-				return err
+			uid := 0
+			if !system {
+				uid, err = host.UserID(ctx, session)
+				if err != nil {
+					return err
+				}
 			}
 
-			manager, err := systemd.Connect(ctx, uid, a.systemdBus, session.OpenUserBus)
+			manager, err := systemd.Connect(ctx, uid, a.systemdBus, system, session.OpenBus)
 			if err != nil {
 				return err
 			}

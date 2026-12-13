@@ -13,13 +13,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestOpenUserBusRunsBridgeOverSSHStdio(t *testing.T) {
-	cases := map[string]string{
-		"":                 "systemd-stdio-bridge --user",
-		"/custom/bus,name": "env DBUS_SESSION_BUS_ADDRESS=unix:path=/custom/bus%2cname systemd-stdio-bridge --user",
+func TestOpenBusRunsBridgeOverSSHStdio(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		system        bool
+		path, command string
+	}{
+		{false, "", "systemd-stdio-bridge --user"},
+		{false, "/custom/bus,name", "env DBUS_SESSION_BUS_ADDRESS=unix:path=/custom/bus%2cname systemd-stdio-bridge --user"},
+		{true, "", "systemd-stdio-bridge --system"},
+		{true, "/custom/bus,name", "env DBUS_SYSTEM_BUS_ADDRESS=unix:path=/custom/bus%2cname systemd-stdio-bridge --system"},
 	}
-	for path, command := range cases {
-		t.Run(command, func(t *testing.T) {
+	for _, tc := range cases {
+		t.Run(tc.command, func(t *testing.T) {
+			t.Parallel()
+
 			commands := make(chan string, 1)
 			config := startTestServerWithHandler(t, false, func(session sshserver.Session) {
 				commands <- session.RawCommand()
@@ -36,7 +45,7 @@ func TestOpenUserBusRunsBridgeOverSSHStdio(t *testing.T) {
 
 			defer client.Close()
 
-			stream, err := client.OpenUserBus(ctx, path)
+			stream, err := client.OpenBus(ctx, tc.path, tc.system)
 			require.NoError(t, err)
 
 			defer stream.Close()
@@ -48,7 +57,7 @@ func TestOpenUserBusRunsBridgeOverSSHStdio(t *testing.T) {
 			reply, err := io.ReadAll(stream)
 			require.NoError(t, err)
 			require.Equal(t, payload, reply)
-			require.Equal(t, command, <-commands)
+			require.Equal(t, tc.command, <-commands)
 		})
 	}
 }
@@ -67,7 +76,7 @@ func TestUserBusReportsBridgeFailure(t *testing.T) {
 
 	defer client.Close()
 
-	stream, err := client.OpenUserBus(ctx, "")
+	stream, err := client.OpenBus(ctx, "", false)
 	require.NoError(t, err)
 
 	defer stream.Close()

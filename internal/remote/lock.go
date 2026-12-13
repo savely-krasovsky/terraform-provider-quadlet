@@ -32,45 +32,24 @@ func (c *Client) Lock(ctx context.Context, filename string, exclusive bool) (con
 		closeConnection()
 	}
 
-	session, err := c.ssh.NewSession()
-	if err != nil {
-		release()
-
-		return nil, nil, err
-	}
-
-	// Keep stdin open so the remote cat holds the lock until connection teardown.
-	if _, err := session.StdinPipe(); err != nil {
-		release()
-
-		return nil, nil, err
-	}
-
-	output, err := session.StdoutPipe()
-	if err != nil {
-		release()
-
-		return nil, nil, err
-	}
-
-	session.Stderr = io.Discard
-
 	flag := "--shared"
 	if exclusive {
 		flag = "--exclusive"
 	}
 
-	command := host.Command{
-		Name: "flock",
-		Args: []string{flag, "--no-fork", filename, "sh", "-c", "printf 'locked\\n'; cat >/dev/null"},
-	}
-	if err := session.Start(shell(command)); err != nil {
+	// Keep stdin open so the remote cat holds the lock until connection teardown.
+	stream, err := c.openStream(host.Command{
+		Name:          "flock",
+		CaptureStderr: true,
+		Args:          []string{flag, "--no-fork", filename, "sh", "-c", "printf 'locked\\n'; cat >/dev/null"},
+	})
+	if err != nil {
 		release()
 
 		return nil, nil, err
 	}
 
-	line, err := bufio.NewReader(output).ReadString('\n')
+	line, err := bufio.NewReader(stream).ReadString('\n')
 	if err != nil {
 		release()
 
@@ -84,7 +63,7 @@ func (c *Client) Lock(ctx context.Context, filename string, exclusive bool) (con
 	}
 
 	go func() {
-		_ = session.Wait()
+		_, _ = io.Copy(io.Discard, stream)
 
 		release()
 	}()

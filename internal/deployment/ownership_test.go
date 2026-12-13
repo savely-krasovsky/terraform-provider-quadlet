@@ -11,7 +11,6 @@ import (
 	"path"
 	"testing"
 
-	hostio "github.com/savely-krasovsky/terraform-provider-quadlet/internal/host"
 	"github.com/stretchr/testify/require"
 )
 
@@ -76,7 +75,7 @@ func TestConflictsAreRejectedBeforeClaimingOrMutating(t *testing.T) {
 			require.Empty(t, host.installed)
 			require.Empty(t, units.restarted)
 			require.Empty(t, units.stopped)
-			require.NoFileExists(t, path.Join(second.StateDir(), recordFile))
+			require.NoFileExists(t, path.Join(second.stateDir(), recordFile))
 
 			snapshot, err := first.Read(t.Context())
 			require.NoError(t, err)
@@ -119,7 +118,7 @@ func TestRecoveryRemainsVisibleWhenFilesAlreadyMatch(t *testing.T) {
 
 	otherSnapshot, err := other.Read(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, Digest(otherPayload), otherSnapshot.Revision)
+	require.Equal(t, otherPayload.Digest(), otherSnapshot.Revision)
 
 	units.failRestart, units.restarted = false, nil
 
@@ -128,13 +127,13 @@ func TestRecoveryRemainsVisibleWhenFilesAlreadyMatch(t *testing.T) {
 
 	snapshot, err = engine.Read(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, Digest(payload), snapshot.Revision)
+	require.Equal(t, payload.Digest(), snapshot.Revision)
 }
 
-type uncertainJournalHost struct{ hostio.Files }
+type uncertainJournalHost struct{ engineHost }
 
 func (h uncertainJournalHost) WriteFile(ctx context.Context, name string, content []byte, mode fs.FileMode) error {
-	if err := h.Files.WriteFile(ctx, name, content, mode); err != nil {
+	if err := h.engineHost.WriteFile(ctx, name, content, mode); err != nil {
 		return err
 	}
 
@@ -181,7 +180,7 @@ func TestMissingOwnershipCannotDeleteAnotherDeployment(t *testing.T) {
 
 func TestUnknownRecordFormatIsRejected(t *testing.T) {
 	engine, host, _, payload := fixture(t)
-	require.NoError(t, host.WriteFile(t.Context(), path.Join(engine.StateDir(), recordFile), []byte(`{"version":42,"id":"owner-apps"}`), 0600))
+	require.NoError(t, host.WriteFile(t.Context(), path.Join(engine.stateDir(), recordFile), []byte(`{"version":42,"id":"owner-apps"}`), 0600))
 
 	_, err := engine.Apply(t.Context(), payload)
 	require.ErrorContains(t, err, "unsupported")
@@ -214,6 +213,25 @@ func TestDeleteJournalSurvivesAnInterruptedDelete(t *testing.T) {
 	require.Empty(t, snapshot.Revision)
 	require.NoError(t, engine.Delete(t.Context()))
 
-	_, err = os.Stat(path.Join(engine.StateDir(), recordFile))
+	_, err = os.Stat(path.Join(engine.stateDir(), recordFile))
 	require.ErrorIs(t, err, fs.ErrNotExist)
+}
+
+func TestUserUnitPathRejectedInPlanAndRecord(t *testing.T) {
+	t.Parallel()
+
+	engine, _, _, _ := fixture(t)
+
+	const file = "systemd/user/app.mount"
+
+	payload := Payload{Files: map[string]string{file: ""}}
+	require.ErrorContains(t, payload.Validate(false), "invalid managed unit")
+
+	ctx := t.Context()
+	require.NoError(t, engine.writeRecord(ctx, record{ownership: ownership{Files: []string{file}}}))
+
+	_, err := engine.Read(ctx)
+	require.ErrorContains(t, err, "invalid managed unit")
+	require.ErrorContains(t, engine.Delete(ctx), "invalid managed unit")
+	require.FileExists(t, path.Join(engine.stateDir(), recordFile))
 }

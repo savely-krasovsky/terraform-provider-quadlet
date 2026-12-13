@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -20,13 +21,15 @@ import (
 	hostio "github.com/savely-krasovsky/terraform-provider-quadlet/internal/host"
 	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/local"
 	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/quadlet"
-	"runtime"
 )
+
+const nativeDir = "systemd/user/"
 
 // fakeHost keeps a real directory tree and emulates the few commands the engine runs.
 type fakeHost struct {
 	root           string
 	generatorError error
+	restoreError   error
 	strayUnit      string
 	installed      []string
 	mkdirs         []string
@@ -56,6 +59,10 @@ func (h *fakeHost) CheckPath(name string) error {
 }
 
 func (h *fakeHost) Stat(name string) (fs.FileInfo, error) {
+	if name == "/sys/fs/selinux/enforce" {
+		return os.Stat(path.Join(h.root, name))
+	}
+
 	if strings.Contains(name, "podman/quadlet") {
 		return os.Stat("/bin/sh")
 	}
@@ -139,9 +146,6 @@ func (h *fakeHost) Run(ctx context.Context, command hostio.Command) ([]byte, err
 	}
 
 	name, args := command.Name, slices.Clone(command.Args)
-	if name == "sudo" {
-		name, args = args[1], args[2:]
-	}
 
 	h.calls = append(h.calls, name+" "+strings.Join(args, " "))
 	for i, arg := range args {
@@ -178,6 +182,8 @@ func (h *fakeHost) Run(ctx context.Context, command hostio.Command) ([]byte, err
 			return nil, os.WriteFile(path.Join(args[len(args)-1], h.strayUnit), []byte("[Service]\n"), 0644)
 		}
 
+	case "restorecon":
+		return nil, h.restoreError
 	case "sync":
 	default:
 		return nil, fmt.Errorf("unexpected command: %s", name)
@@ -189,6 +195,8 @@ func (h *fakeHost) Run(ctx context.Context, command hostio.Command) ([]byte, err
 // fakeUnits records what the engine asks of the user manager.
 type fakeUnits struct {
 	missing     []string
+	sources     map[string]string
+	active      []string
 	failRestart bool
 	reloads     int
 	enabled     []string
@@ -198,7 +206,12 @@ type fakeUnits struct {
 	conditional []string
 }
 
-func (u *fakeUnits) Reload(context.Context) error { u.reloads++; return nil }
+func (u *fakeUnits) Reload(context.Context) error {
+	u.reloads++
+	u.missing = nil
+
+	return nil
+}
 func (u *fakeUnits) Enable(_ context.Context, units []string) error {
 	u.enabled = append(u.enabled, units...)
 	return nil
@@ -206,6 +219,12 @@ func (u *fakeUnits) Enable(_ context.Context, units []string) error {
 func (u *fakeUnits) Disable(_ context.Context, units []string) error {
 	u.disabled = append(u.disabled, units...)
 	return nil
+}
+func (u *fakeUnits) UnitSources(context.Context, []string) (map[string]string, error) {
+	return u.sources, nil
+}
+func (u *fakeUnits) Active(_ context.Context, name string) (bool, error) {
+	return slices.Contains(u.active, name), nil
 }
 func (u *fakeUnits) Loaded(_ context.Context, units []string) ([]string, error) {
 	return slices.DeleteFunc(slices.Clone(units), func(unit string) bool { return slices.Contains(u.missing, unit) }), nil
@@ -230,8 +249,8 @@ func fixture(t *testing.T) (Engine, *fakeHost, *fakeUnits, Payload) {
 	root := t.TempDir()
 	host := &fakeHost{root: root}
 	units := &fakeUnits{}
-	engine := Engine{Host: host, Quadlets: quadlet.Validator{Host: host}, Units: units, Name: "apps", ID: "owner-apps", Paths: Paths{Config: path.Join(root, "home/.config"), State: path.Join(root, "home/.local/state/terraform-quadlet")}}
-	require.NoError(t, Prepare(t.Context(), host, engine.Paths))
+	engine := Engine{Host: host, Units: units, Name: "apps", ID: "owner-apps", Paths: Paths{Config: path.Join(root, "home/.config"), State: path.Join(root, "home/.local/state/terraform-quadlet")}}
+	require.NoError(t, engine.Prepare(t.Context()))
 
 	payload := Payload{
 		Files: map[string]string{
@@ -256,14 +275,14 @@ func TestApplyThenReadAndNoop(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, snapshot.Found)
 	require.Equal(t, payload.Files, snapshot.Files)
-	require.Equal(t, Digest(payload), snapshot.Revision)
+	require.Equal(t, payload.Digest(), snapshot.Revision)
 
 	units.restarted, host.installed = nil, nil
 
 	require.NoError(t, apply(t.Context(), engine, payload))
 	require.Empty(t, units.restarted)
 	require.Empty(t, host.installed)
-	require.FileExists(t, path.Join(engine.StateDir(), recordFile))
+	require.FileExists(t, path.Join(engine.stateDir(), recordFile))
 }
 
 func TestReadWithoutDeployment(t *testing.T) {
@@ -308,14 +327,14 @@ func TestInterruptedApplyRestartsEverything(t *testing.T) {
 	units.failRestart = true
 
 	require.ErrorContains(t, apply(t.Context(), engine, payload), "ownership retained")
-	require.FileExists(t, path.Join(engine.StateDir(), recordFile))
+	require.FileExists(t, path.Join(engine.stateDir(), recordFile))
 
 	units.failRestart = false
 	units.restarted = nil
 
 	require.NoError(t, apply(t.Context(), engine, payload))
 	require.ElementsMatch(t, []string{"app.service", "other.service"}, units.restarted)
-	require.FileExists(t, path.Join(engine.StateDir(), recordFile))
+	require.FileExists(t, path.Join(engine.stateDir(), recordFile))
 }
 
 func TestRetiredDefinitionsAreStoppedAndRemoved(t *testing.T) {
@@ -366,7 +385,7 @@ func TestValidationFailureTouchesNothing(t *testing.T) {
 		require.ErrorIs(t, apply(t.Context(), engine, payload), failure)
 		require.Empty(t, units.restarted)
 		require.Empty(t, host.installed)
-		require.NoFileExists(t, path.Join(engine.StateDir(), recordFile))
+		require.NoFileExists(t, path.Join(engine.stateDir(), recordFile))
 	}
 }
 
@@ -382,14 +401,14 @@ func TestDeletePreservesUnmanagedFiles(t *testing.T) {
 	require.NoFileExists(t, path.Join(engine.Paths.Config, "containers/systemd/app.container"))
 	require.NoFileExists(t, path.Join(engine.Paths.Config, "containers/systemd/other.container"))
 	require.FileExists(t, unmanaged)
-	require.NoFileExists(t, path.Join(engine.StateDir(), recordFile))
+	require.NoFileExists(t, path.Join(engine.stateDir(), recordFile))
 
 	_ = host
 }
 
 func TestRecordRejectsEscapes(t *testing.T) {
 	engine, host, _, payload := fixture(t)
-	require.NoError(t, host.WriteFile(t.Context(), path.Join(engine.StateDir(), recordFile), []byte(`{"version":3,"id":"owner-apps","files":["../../escape"]}`), 0600))
+	require.NoError(t, host.WriteFile(t.Context(), path.Join(engine.stateDir(), recordFile), []byte(`{"version":3,"id":"owner-apps","files":["../../escape"]}`), 0600))
 	require.ErrorContains(t, apply(t.Context(), engine, payload), "invalid managed path")
 }
 
@@ -414,6 +433,19 @@ func (h *fakeHost) Sync(ctx context.Context, name string) error {
 	return err
 }
 
+type localTestHost struct {
+	hostio.Files
+	hostio.Runner
+}
+
+func (h localTestHost) Stat(name string) (fs.FileInfo, error) {
+	if name == "/usr/libexec/podman/quadlet" {
+		return os.Stat("/bin/sh")
+	}
+
+	return h.Files.Stat(name)
+}
+
 // Only systemd and the Quadlet generator are simulated. Files, durable writes,
 // symlink checks and the host lease use the real local transport.
 func TestEngineWithLocalTransport(t *testing.T) {
@@ -421,7 +453,7 @@ func TestEngineWithLocalTransport(t *testing.T) {
 		t.Skip("local transport requires Linux")
 	}
 
-	engine, _, units, payload := fixture(t)
+	engine, generator, units, payload := fixture(t)
 	client, err := local.Connect(t.Context())
 	require.NoError(t, err)
 
@@ -432,7 +464,7 @@ func TestEngineWithLocalTransport(t *testing.T) {
 
 	defer release()
 
-	engine.Host = client
+	engine.Host = localTestHost{Files: client, Runner: generator}
 	require.NoError(t, apply(ctx, engine, payload))
 
 	before, err := engine.Read(ctx)
@@ -519,7 +551,6 @@ func TestIndependentStacksWithHostGenerator(t *testing.T) {
 	defer release()
 
 	engine.Host = client
-	engine.Quadlets = quadlet.Validator{Host: client}
 	network, alpha, beta := engine, engine, engine
 	network.Name, network.ID = "example-network", "owner-network"
 	alpha.Name, alpha.ID = "example-alpha", "owner-alpha"
@@ -542,7 +573,7 @@ func TestIndependentStacksWithHostGenerator(t *testing.T) {
 		require.NoError(t, client.Upload(path.Join(stage, "files", name), []byte(content), 0644))
 	}
 
-	discovered, err := engine.Quadlets.Discover(ctx, stage)
+	discovered, err := quadlet.Discover(ctx, client, stage, engine.Paths.System)
 	require.NoError(t, err)
 	require.Equal(t, []string{"example-alpha.service", "example-alpha.target"}, discovered)
 
@@ -590,6 +621,6 @@ func TestIndependentStacksWithHostGenerator(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, snapshot.Found)
 		require.Equal(t, remaining.payload.Files, snapshot.Files)
-		require.Equal(t, Digest(remaining.payload), snapshot.Revision)
+		require.Equal(t, remaining.payload.Digest(), snapshot.Revision)
 	}
 }

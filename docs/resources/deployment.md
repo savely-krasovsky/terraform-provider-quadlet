@@ -3,12 +3,12 @@
 page_title: "quadlet_deployment Resource - quadlet"
 subcategory: ""
 description: |-
-  A named deployment on a rootless Podman host: Quadlets, native user units and configuration files. Any file, trigger or activation policy change activates the whole deployment. One host record tracks ownership and the successfully applied revision. Files declared in configuration become managed, including existing files. Overlapping deployments are rejected. Systemd and Quadlet interpret drop-ins. File replacements are individually atomic; a failed activation is retried by a subsequent apply. Destroy stops recorded units and removes recorded files; application data, volumes and networks stay. Systemd dependencies and unit commands may affect other workloads and remain the author's responsibility.
+  A named deployment of Quadlets and native units in the selected scope. Any file, trigger or activation policy change activates the whole deployment. One host record tracks ownership and the successfully applied revision. User deployments adopt existing files. System deployments reject unowned files and unit names. Overlapping deployments are rejected. Systemd and Quadlet interpret drop-ins. File replacements are individually atomic; a failed activation is retried by a subsequent apply. Destroy stops recorded units and removes recorded files; application data, volumes and networks stay. Systemd dependencies and unit commands may affect other workloads and remain the author's responsibility.
 ---
 
 # quadlet_deployment (Resource)
 
-A named deployment on a rootless Podman host: Quadlets, native user units and configuration files. Any file, trigger or activation policy change activates the whole deployment. One host record tracks ownership and the successfully applied revision. Files declared in configuration become managed, including existing files. Overlapping deployments are rejected. Systemd and Quadlet interpret drop-ins. File replacements are individually atomic; a failed activation is retried by a subsequent apply. Destroy stops recorded units and removes recorded files; application data, volumes and networks stay. Systemd dependencies and unit commands may affect other workloads and remain the author's responsibility.
+A named deployment of Quadlets and native units in the selected scope. Any file, trigger or activation policy change activates the whole deployment. One host record tracks ownership and the successfully applied revision. User deployments adopt existing files. System deployments reject unowned files and unit names. Overlapping deployments are rejected. Systemd and Quadlet interpret drop-ins. File replacements are individually atomic; a failed activation is retried by a subsequent apply. Destroy stops recorded units and removes recorded files; application data, volumes and networks stay. Systemd dependencies and unit commands may affect other workloads and remain the author's responsibility.
 
 ## Example Usage
 
@@ -54,8 +54,8 @@ resource "quadlet_deployment" "worker" {
 
 ### Required
 
-- `files` (Map of String) Path relative to ~/.config to content. Configuration lands in the state; reference secrets instead of embedding them.
-- `name` (String) Deployment name, unique for the host user. Use 1–64 letters, digits, dots, underscores or hyphens, starting with a letter or digit. Changing it replaces the deployment.
+- `files` (Map of String) File contents keyed by path relative to the user configuration directory or /etc. System scope accepts Quadlets in containers/systemd/ and native units in systemd/system/, plus their own .d/*.conf drop-ins. Configuration lands in the state; reference secrets instead of embedding them.
+- `name` (String) Deployment name, unique within the host scope and, for user scope, the target account. Use 1–64 letters, digits, dots, underscores or hyphens, starting with a letter or digit. Changing it replaces the deployment.
 
 ### Optional
 

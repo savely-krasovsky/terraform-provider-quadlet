@@ -15,13 +15,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/quadlet"
 	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/systemd"
 )
 
-const (
-	nativeDir  = "systemd/user/"
-	quadletDir = "containers/systemd/"
-)
+const quadletDir = "containers/systemd/"
 
 // Payload has one activation boundary: every file and trigger belongs to the
 // deployment as a whole.
@@ -34,39 +32,74 @@ type Payload struct {
 }
 
 var (
-	managedPath = regexp.MustCompile(`^[a-zA-Z0-9_./-]+$`)
+	quadletSource = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9_.-]*\.(artifact|build|container|image|kube|network|pod|volume)$`)
+	managedPath   = regexp.MustCompile(`^[a-zA-Z0-9_./-]+$`)
 )
 
-func ValidatePath(name string) error {
-	if !managedPath.MatchString(name) || !fs.ValidPath(name) || name == "." {
-		return fmt.Errorf("invalid managed path: %q", name)
-	}
-
-	return nil
-}
-
-func Digest(value any) string {
-	data, _ := json.Marshal(value) // Callers use only JSON-serializable descriptions.
+// Digest identifies the files, triggers and activation policy in a deployment.
+func (p Payload) Digest() string {
+	data, _ := json.Marshal(p) // Payload contains only JSON-serializable fields.
 	sum := sha256.Sum256(data)
 
 	return hex.EncodeToString(sum[:])
 }
 
-func (p Payload) Validate() error {
-	for _, file := range slices.Sorted(maps.Keys(p.Files)) {
-		if err := ValidatePath(file); err != nil {
+// Plans and ownership records must agree on which paths the scope can manage.
+func validatePath(file string, files []string, system bool) error {
+	if !managedPath.MatchString(file) || !fs.ValidPath(file) || file == "." {
+		return fmt.Errorf("invalid managed path: %q", file)
+	}
+
+	if system {
+		return validateSystemPath(file, files)
+	}
+
+	if path.Dir(file)+"/" == quadlet.NativeDir(false) {
+		return systemd.ValidateUnit(path.Base(file))
+	}
+
+	return nil
+}
+
+// The system configuration root is /etc. Accept only concrete definitions and
+// their own drop-ins. A name ending in a dash also affects other units with
+// that prefix. In particular, never write into containers/systemd/users.
+func validateSystemPath(file string, files []string) error {
+	source := file
+	if parent, dropIn := strings.CutSuffix(path.Dir(file), ".d"); dropIn {
+		if path.Ext(file) != ".conf" || !slices.Contains(files, parent) ||
+			strings.HasSuffix(strings.TrimSuffix(parent, path.Ext(parent)), "-") {
+			return fmt.Errorf("system drop-in %q requires its own non-prefix unit file", file)
+		}
+
+		source = parent
+	}
+
+	switch path.Dir(source) + "/" {
+	case quadletDir:
+		if quadletSource.MatchString(path.Base(source)) {
+			return nil
+		}
+	case quadlet.NativeDir(true):
+		return systemd.ValidateUnit(path.Base(source))
+	}
+
+	return fmt.Errorf("invalid system path %q: expected a Quadlet in containers/systemd/ or a native unit in systemd/system/", file)
+}
+
+// Validate checks the configured paths and activation policy before staging.
+func (p Payload) Validate(system bool) error {
+	nativeDir := quadlet.NativeDir(system)
+	files := slices.Sorted(maps.Keys(p.Files))
+
+	for _, file := range files {
+		if err := validatePath(file, files, system); err != nil {
 			return err
 		}
 
 		for parent := path.Dir(file); parent != "."; parent = path.Dir(parent) {
 			if _, exists := p.Files[parent]; exists {
 				return fmt.Errorf("managed paths conflict: %s and %s", parent, file)
-			}
-		}
-
-		if path.Dir(file) == strings.TrimSuffix(nativeDir, "/") {
-			if err := systemd.ValidateUnit(path.Base(file)); err != nil {
-				return err
 			}
 		}
 	}
@@ -104,7 +137,7 @@ func (p Payload) Validate() error {
 	return nil
 }
 
-func (p Payload) ValidateOwnership(units []string) error {
+func (p Payload) validateOwnership(units []string) error {
 	for _, unit := range slices.Concat(p.Restart, p.TryRestart, p.Enable) {
 		if !slices.Contains(units, unit) {
 			return fmt.Errorf("activation refers to unowned unit %q: no native file or generated unit", unit)

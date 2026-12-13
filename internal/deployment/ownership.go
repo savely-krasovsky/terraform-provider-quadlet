@@ -13,7 +13,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/host"
+	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/quadlet"
 	"github.com/savely-krasovsky/terraform-provider-quadlet/internal/systemd"
 )
 
@@ -22,8 +22,8 @@ const (
 	recordFile    = "deployment.json"
 )
 
-// Ownership includes everything an interrupted operation may have touched.
-type Ownership struct {
+// ownership includes everything an interrupted operation may have touched.
+type ownership struct {
 	Files []string `json:"files"`
 	Units []string `json:"units"`
 }
@@ -33,7 +33,8 @@ type Ownership struct {
 type record struct {
 	Version int    `json:"version"`
 	ID      string `json:"id"`
-	Ownership
+	System  bool   `json:"system,omitempty"`
+	ownership
 	Enabled  []string `json:"enabled"`
 	Revision string   `json:"applied_revision"`
 }
@@ -49,15 +50,15 @@ func ValidateName(name string) error {
 }
 
 // The caller holds config.lock while reading or changing records, files and units.
-func (e Engine) StateDir() string {
+func (e Engine) stateDir() string {
 	return path.Join(e.Paths.State, "deployments", e.Name)
 }
 
 // An absent record has an empty ID.
-func readRecord(h host.Files, directory string) (record, error) {
+func (e Engine) readRecord(directory string) (record, error) {
 	var state record
 
-	found, err := readJSON(h, path.Join(directory, recordFile), &state)
+	found, err := readJSON(e.Host, path.Join(directory, recordFile), &state)
 	if err != nil || !found {
 		return record{}, err
 	}
@@ -66,8 +67,12 @@ func readRecord(h host.Files, directory string) (record, error) {
 		return record{}, fmt.Errorf("unsupported or incomplete deployment record in %s", directory)
 	}
 
+	if state.System != e.Paths.System {
+		return record{}, fmt.Errorf("deployment record in %s belongs to a different scope", directory)
+	}
+
 	for _, file := range state.Files {
-		if err := ValidatePath(file); err != nil {
+		if err := validatePath(file, state.Files, state.System); err != nil {
 			return record{}, err
 		}
 	}
@@ -83,7 +88,7 @@ func readRecord(h host.Files, directory string) (record, error) {
 			return record{}, fmt.Errorf("enablement refers to unowned unit %q in %s", unit, directory)
 		}
 
-		if !slices.Contains(state.Files, nativeDir+unit) {
+		if !slices.Contains(state.Files, quadlet.NativeDir(state.System)+unit) {
 			return record{}, fmt.Errorf("enablement refers to a non-native unit %q in %s", unit, directory)
 		}
 	}
@@ -100,7 +105,7 @@ func (e Engine) readOwnership() (record, error) {
 		return record{}, fmt.Errorf("deployment owner ID must not be empty")
 	}
 
-	state, err := readRecord(e.Host, e.StateDir())
+	state, err := e.readRecord(e.stateDir())
 	if err != nil {
 		return state, err
 	}
@@ -112,18 +117,42 @@ func (e Engine) readOwnership() (record, error) {
 	return state, nil
 }
 
-func (e Engine) checkPaths(owned Ownership) error {
+// Never adopt existing system files implicitly. Check old files too, since a
+// retired path could have been replaced with a directory or a special file.
+func (e Engine) checkPaths(ctx context.Context, owned, previous ownership) error {
 	for _, name := range owned.Files {
-		if err := e.Host.CheckPath(path.Join(e.Paths.Config, name)); err != nil {
+		destination := path.Join(e.Paths.Config, name)
+		if err := e.Host.CheckPath(destination); err != nil {
 			return err
 		}
+
+		if !e.Paths.System {
+			continue
+		}
+
+		info, err := e.Host.Stat(destination)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+
+		if err != nil {
+			return err
+		}
+
+		if !info.Mode().IsRegular() || !slices.Contains(previous.Files, name) {
+			return fmt.Errorf("refusing to manage existing system path %q without ownership of a regular file", destination)
+		}
+	}
+
+	if e.Paths.System && len(owned.Units) != 0 {
+		return e.checkSystemUnits(ctx, owned.Units, previous)
 	}
 
 	return nil
 }
 
 // Both committed and unfinished records reserve their complete ownership.
-func (e Engine) checkConflicts(owned Ownership) error {
+func (e Engine) checkConflicts(owned ownership) error {
 	names, err := e.Host.ReadDir(path.Join(e.Paths.State, "deployments"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -144,7 +173,7 @@ func (e Engine) checkConflicts(owned Ownership) error {
 			return err
 		}
 
-		other, err := readRecord(e.Host, path.Join(e.Paths.State, "deployments", name))
+		other, err := e.readRecord(path.Join(e.Paths.State, "deployments", name))
 		if err != nil {
 			return err
 		}
@@ -168,8 +197,8 @@ func (e Engine) checkConflicts(owned Ownership) error {
 }
 
 func (e Engine) writeRecord(ctx context.Context, state record) error {
-	state.Version, state.ID = recordVersion, e.ID
-	return writeJSON(ctx, e.Host, path.Join(e.StateDir(), recordFile), state)
+	state.Version, state.ID, state.System = recordVersion, e.ID, e.Paths.System
+	return writeJSON(ctx, e.Host, path.Join(e.stateDir(), recordFile), state)
 }
 
 func unique(values ...[]string) []string {
