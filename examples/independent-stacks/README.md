@@ -18,14 +18,13 @@ its own configuration directory. The computed `owned_units` output includes
 the targets, generated services and shared network service.
 
 The network deployment starts `example-network.service`. Applications connect
-to the actual Podman name `example`, rather than referencing a Quadlet
-source in another deployment. Their `Requires=` and `After=` dependencies also
+using the Podman network name `example`. Their `Requires=` and `After=` dependencies
 create the network before application startup after a host reboot. Terraform's
 `depends_on` orders installation and destruction of the deployments.
 
 The native target starts its application. The application's `PartOf=` propagates
 target restarts and stops to its service. Shared restart settings are copied
-into each application's own drop-in; no generic cross-deployment drop-in is used.
+into each application's own drop-in.
 
 ## Check independent activation
 
